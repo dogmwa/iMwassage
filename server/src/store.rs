@@ -1,12 +1,10 @@
-//! The archive: one SQLite file that only grows. A message that disappears from the Mac stays here, marked as deleted.
+//! The archive of one account: one SQLite file that only grows. A message that disappears from the Mac stays here, marked as deleted.
 use anyhow::Result;
 use imessage_database::rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, created INTEGER NOT NULL, seen INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chats(
   id INTEGER PRIMARY KEY, guid TEXT UNIQUE NOT NULL, ident TEXT NOT NULL, is_group INTEGER NOT NULL,
   service TEXT, name TEXT, members TEXT NOT NULL, photo TEXT);
@@ -21,7 +19,9 @@ CREATE TABLE IF NOT EXISTS files(
   guid TEXT PRIMARY KEY, name TEXT, mime TEXT, size INTEGER NOT NULL, path TEXT, sticker INTEGER NOT NULL,
   have INTEGER NOT NULL DEFAULT 0, preview TEXT, width INTEGER, height INTEGER, seconds REAL, bars TEXT);
 CREATE TABLE IF NOT EXISTS contacts(
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, phones TEXT NOT NULL, emails TEXT NOT NULL, birthday TEXT, photo BLOB);
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, phones TEXT NOT NULL, emails TEXT NOT NULL, birthday TEXT, photo BLOB, device TEXT);
+-- what each Mac held the last time
+CREATE TABLE IF NOT EXISTS present(device TEXT NOT NULL, guid TEXT NOT NULL, PRIMARY KEY(device, guid)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS looks(chat INTEGER PRIMARY KEY, background TEXT NOT NULL);
 ";
 
@@ -30,6 +30,9 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
     db.execute_batch(SCHEMA)?;
+    if db.prepare("SELECT device FROM contacts").is_err() {
+        db.execute("ALTER TABLE contacts ADD COLUMN device TEXT", [])?;
+    }
     Ok(db)
 }
 

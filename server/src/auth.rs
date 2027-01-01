@@ -1,8 +1,6 @@
-//! Password, browser sessions, and the tokens given to Macs.
-use crate::store;
+//! Secrets: passwords, tokens and codes.
 use anyhow::{Result, anyhow};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
-use imessage_database::rusqlite::{Connection, params};
 use rand::{Rng, TryRngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
@@ -35,33 +33,15 @@ pub fn clean_code(code: &str) -> String {
     code.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase()
 }
 
-pub fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
-}
-
-pub fn set_password(db: &Connection, password: &str) -> Result<()> {
+pub fn hash(password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
     OsRng.try_fill_bytes(&mut salt)?;
     let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow!("{e}"))?;
-    let hash = Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?;
-    store::set(db, "password", &hash.to_string())
+    Ok(Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?.to_string())
 }
 
 pub fn check_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
-}
-
-pub fn open_session(db: &Connection, now: i64) -> Result<String> {
-    let token = token();
-    db.execute("DELETE FROM sessions WHERE seen < ?1", [now - SESSION_SECONDS])?;
-    db.execute("INSERT INTO sessions VALUES(?1,?2,?2)", params![digest(&token), now])?;
-    Ok(token)
-}
-
-pub fn valid(db: &Connection, table: &str, token: &str, now: i64) -> bool {
-    let limit = if table == "sessions" { now - SESSION_SECONDS } else { 0 };
-    db.execute(&format!("UPDATE {table} SET seen=?2 WHERE hash=?1 AND seen>=?3"), params![digest(token), now, limit])
-        .is_ok_and(|n| n == 1)
 }
 
 #[cfg(test)]
@@ -72,17 +52,10 @@ mod tests {
         let c = code();
         assert_eq!(c.len(), 8);
         assert_eq!(clean_code(&format!("{}-{} ", &c[..4].to_lowercase(), &c[4..])), c);
-        assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
     }
     #[test]
-    fn password_and_session() {
-        let db = store::open(std::path::Path::new(":memory:")).unwrap();
-        set_password(&db, "correct horse").unwrap();
-        let h = store::get(&db, "password").unwrap().unwrap();
-        assert!(check_password(&h, "correct horse") && !check_password(&h, "wrong"));
-        let t = open_session(&db, 1000).unwrap();
-        assert!(valid(&db, "sessions", &t, 2000));
-        assert!(!valid(&db, "devices", &t, 2000));
-        assert!(!valid(&db, "sessions", &t, 2000 + SESSION_SECONDS + 1));
+    fn password() {
+        let h = hash("correct horse").unwrap();
+        assert!(check_password(&h, "correct horse") && !check_password(&h, "wrong") && !check_password("", ""));
     }
 }

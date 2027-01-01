@@ -193,7 +193,7 @@ fn readable(parts: &[Json]) -> String {
     words.collect::<Vec<_>>().join("\n")
 }
 
-pub fn run(snapshot: &Path, archive: &mut Connection, now: i64) -> Result<Report> {
+pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) -> Result<Report> {
     let src = get_connection(snapshot).map_err(|e| anyhow::anyhow!("{e}"))?;
     let caps = Capabilities::determine(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
     let tx = archive.transaction()?;
@@ -355,27 +355,30 @@ pub fn run(snapshot: &Path, archive: &mut Connection, now: i64) -> Result<Report
         ])?;
     }
 
-    // what is no longer on the Mac was deleted there
-    let known: Vec<String> = tx
-        .prepare("SELECT guid FROM messages WHERE deleted IS NULL")?
-        .query_map([], |r| r.get(0))?
+    // what this Mac had and no longer has was deleted there, unless another Mac still holds it
+    let before: i64 = tx.query_row("SELECT count(*) FROM present WHERE device=?1", [device], |r| r.get(0))?;
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS here(guid TEXT PRIMARY KEY); DELETE FROM here;")?;
+    for guid in &seen {
+        tx.prepare_cached("INSERT INTO here VALUES(?1)")?.execute([guid])?;
+    }
+    let missing: Vec<String> = tx
+        .prepare("SELECT guid FROM present WHERE device=?1 AND guid NOT IN (SELECT guid FROM here)")?
+        .query_map([device], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    let missing: Vec<&String> = known.iter().filter(|g| !seen.contains(*g)).collect();
-    if missing.len() > 200 && missing.len() * 4 > known.len() {
+    tx.execute("DELETE FROM present WHERE device=?1", [device])?;
+    tx.execute("INSERT INTO present SELECT ?1, guid FROM here", [device])?;
+    if missing.len() > 200 && missing.len() as i64 * 4 > before {
         report.suspicious = true;
     } else {
         for guid in &missing {
-            tx.execute("UPDATE messages SET deleted=?2 WHERE guid=?1", params![guid, now])?;
+            report.deleted += tx
+                .prepare_cached("UPDATE messages SET deleted=?2 WHERE guid=?1 AND deleted IS NULL AND NOT EXISTS (SELECT 1 FROM present WHERE present.guid=?1)")?
+                .execute(params![guid, now])?;
         }
-        report.deleted = missing.len();
     }
 
     // reactions: the latest one of each person wins
-    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS present(guid TEXT PRIMARY KEY); DELETE FROM present;")?;
-    for guid in &seen {
-        tx.prepare_cached("INSERT INTO present VALUES(?1)")?.execute([guid])?;
-    }
-    tx.execute("DELETE FROM reactions WHERE target IN (SELECT guid FROM present)", [])?;
+    tx.execute("DELETE FROM reactions WHERE target IN (SELECT guid FROM here)", [])?;
     for (target, part, me, who, kind) in &reactions {
         match kind {
             Some(k) => tx
@@ -407,12 +410,12 @@ mod tests {
     #[test]
     fn whole_import() {
         let (path, mut db) = (invented("whole"), store::open(Path::new(":memory:")).unwrap());
-        let r = run(&path, &mut db, 1).unwrap();
+        let r = run(&path, &mut db, "mac", 1).unwrap();
         assert_eq!((r.messages, r.added, r.deleted), (11, 11, 0));
-        assert_eq!(run(&path, &mut db, 2).unwrap().added, 0);
+        assert_eq!(run(&path, &mut db, "mac", 2).unwrap().added, 0);
 
         // one person, two addresses: a single conversation
-        db.execute("INSERT INTO contacts VALUES('c','Camille Roux','[\"06 39 98 04 12\"]','[\"Camille@example.com\"]',NULL,NULL)", []).unwrap();
+        db.execute("INSERT INTO contacts(id,name,phones,emails,birthday,photo) VALUES('c','Camille Roux','[\"06 39 98 04 12\"]','[\"Camille@example.com\"]',NULL,NULL)", []).unwrap();
         let book = Book::load(&db).unwrap();
         let list = view::conversations(&db, &book).unwrap();
         assert_eq!(list.as_array().unwrap().len(), 3);
@@ -437,12 +440,29 @@ mod tests {
     #[test]
     fn deleted_messages_stay() {
         let (path, mut db) = (invented("deleted"), store::open(Path::new(":memory:")).unwrap());
-        run(&path, &mut db, 1).unwrap();
+        run(&path, &mut db, "mac", 1).unwrap();
         Connection::open(&path).unwrap().execute_batch("DELETE FROM message WHERE guid='M-8'; DELETE FROM chat_message_join WHERE message_id=8;").unwrap();
-        assert_eq!(run(&path, &mut db, 7).unwrap().deleted, 1);
-        assert_eq!(run(&path, &mut db, 9).unwrap().deleted, 0);
+        assert_eq!(run(&path, &mut db, "mac", 7).unwrap().deleted, 1);
+        assert_eq!(run(&path, &mut db, "mac", 9).unwrap().deleted, 0);
         let (text, when): (String, i64) = db.query_row("SELECT text, deleted FROM messages WHERE guid='M-8'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((text.as_str(), when), ("Parfait", 7));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn two_macs() {
+        let (one, two, mut db) = (invented("one"), invented("two"), store::open(Path::new(":memory:")).unwrap());
+        let gone = "DELETE FROM message WHERE guid='M-8'; DELETE FROM chat_message_join WHERE message_id=8;";
+        run(&one, &mut db, "one", 1).unwrap();
+        run(&two, &mut db, "two", 2).unwrap();
+        // the second Mac knows nothing of a message: it was never there
+        Connection::open(&two).unwrap().execute_batch(gone).unwrap();
+        assert_eq!(run(&two, &mut db, "two", 3).unwrap().deleted, 0);
+        assert_eq!(run(&one, &mut db, "one", 4).unwrap().deleted, 0);
+        // gone everywhere
+        Connection::open(&one).unwrap().execute_batch(gone).unwrap();
+        assert_eq!(run(&one, &mut db, "one", 5).unwrap().deleted, 1);
+        std::fs::remove_file(one).unwrap();
+        std::fs::remove_file(two).unwrap();
     }
 }
