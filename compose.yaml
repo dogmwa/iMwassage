@@ -1,0 +1,20 @@
+name: imwassage
+
+services:
+  imwassage:
+    image: ghcr.io/dogmwa/imwassage:latest
+    # To build it yourself from a copy of this repository, use this line instead of the one above:
+    # build: .
+    container_name: imwassage
+    restart: unless-stopped
+    ports:
+      # With a reverse proxy on the same machine, write 127.0.0.1:8080:8080
+      - "8080:8080"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
