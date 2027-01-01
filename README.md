@@ -8,6 +8,7 @@ A self-hosted, read-only viewer for your own iMessage history. Your Mac sends a 
 - Reactions, replies, edit history, photos, videos, voice messages, links and groups
 - Message effects, replayed on demand, and animated backgrounds
 - Names and photos from your address book
+- Several accounts on one server, and several Macs for each account
 - Messages deleted on the Mac stay on the server, marked as deleted
 - Read only: nothing can be sent from it, and your Mac is never changed
 
@@ -23,9 +24,19 @@ cargo build --release
 IMWASSAGE_DATA=/var/lib/imwassage IMWASSAGE_LISTEN=0.0.0.0:8080 ./target/release/imwassage
 ```
 
-On first start it prints a setup code. Open the page, enter the code and choose a password. `imwassage.service` is a ready-made systemd unit. Forgotten password: run `imwassage reset` with the same `IMWASSAGE_DATA`, then restart.
+On first start it prints a setup code. Open the page, enter the code and create your account, which is the administrator's. `imwassage.service` is a ready-made systemd unit. Forgotten password: run `imwassage reset <name>` with the same `IMWASSAGE_DATA`; it prints a code for a new one. Version 0.1 data moves to an account called `admin` by itself.
 
-Use HTTPS as soon as the page leaves your home network. If you put another sign-in in front of it, let `/api/hello`, `/api/pair` and `/api/sync/*` through: the Mac app uses them, with its own key.
+### Accounts
+
+Settings, then Accounts, gives invitation links. There is no open registration. Each account has its own folder and its own database in `users/`, and no page shows one person's messages to another. Still, whoever runs the server can read the files: tell your guests.
+
+With two Macs on one account, a message is marked as deleted only when it is gone from both.
+
+### Mail
+
+Optional. Settings, then Mail Server: any SMTP server works. It sends invitations, links for lost passwords, and a word when a Mac is connected. The settings are kept only if a test letter leaves.
+
+Use HTTPS as soon as the page leaves your home network. If another sign-in stands in front of it, such as Pangolin, Cloudflare Access or Authelia, give the Mac app the headers it asks for (Add a Header). Or let `/api/hello`, `/api/pair` and `/api/sync/*` through: they have their own key.
 
 ## Connect your Mac
 
@@ -39,7 +50,7 @@ cd mac && ./build.sh    # makes build/iMwassage.dmg, without Xcode
 2. On the page, open Settings, then "Connect a Mac". Enter the address and the code in the app.
 3. Allow Full Disk Access, which Messages needs, and Contacts.
 
-The app then lives in the menu bar and sends what changed every five minutes. It also works without a window: `iMwassage pair <address> <code>`, then `iMwassage sync`.
+The app then lives in the menu bar and sends what changed every five minutes. It also works without a window: `iMwassage pair <address> <code> ["Name: value" …]`, then `iMwassage sync`.
 
 ## How it works
 
