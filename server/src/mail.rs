@@ -1,4 +1,4 @@
-//! E-mail, when the administrator gave a server: invitations, lost passwords, and a word when a Mac is connected.
+//! E-mail, when the administrator gave a server: invitations, lost passwords, and a word when a Mac is connected or has gone silent.
 use anyhow::{Result, bail};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
@@ -30,6 +30,8 @@ pub enum Letter {
     Invitation(String),
     Password(String),
     Mac(String),
+    /// Name of the Mac, and days without a word.
+    Silent(String, i64),
     Test,
 }
 
@@ -42,6 +44,8 @@ impl Letter {
             (Self::Password(l), false) => ("New iMwassage password", format!("Hello,\n\nTo choose a new password:\n\n{l}\n\nThis link works once, for one hour. If you did not ask for it, do nothing.")),
             (Self::Mac(n), true) => ("Un Mac a été connecté à iMwassage", format!("Bonjour,\n\n« {n} » envoie maintenant ses messages dans votre compte.\n\nSi ce n’est pas vous, retirez-le dans les réglages et changez votre mot de passe :\n{url}")),
             (Self::Mac(n), false) => ("A Mac was connected to iMwassage", format!("Hello,\n\n“{n}” now sends its messages to your account.\n\nIf this was not you, remove it in Settings and change your password:\n{url}")),
+            (Self::Silent(n, d), true) => ("Un Mac n’envoie plus ses messages", format!("Bonjour,\n\n« {n} » n’a rien envoyé à iMwassage depuis {d} jours.\n\nS’il est éteint, c’est normal : il reprendra tout seul. Sinon, ouvrez l’app iMwassage sur ce Mac : elle dit ce qui bloque.\n\nVous ne recevrez pas d’autre mail avant son retour.\n{url}")),
+            (Self::Silent(n, d), false) => ("A Mac no longer sends its messages", format!("Hello,\n\n“{n}” has sent nothing to iMwassage for {d} days.\n\nIf it is switched off, all is well: it will carry on by itself. If not, open the iMwassage app on that Mac: it says what is wrong.\n\nYou will not get another letter until it is back.\n{url}")),
             (Self::Test, true) => ("Essai iMwassage", "Le serveur mail fonctionne.".into()),
             (Self::Test, false) => ("iMwassage test", "The mail server works.".into()),
         }

@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE,
   password TEXT NOT NULL, admin INTEGER NOT NULL, lang TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, seen INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS tickets(hash TEXT PRIMARY KEY, user INTEGER REFERENCES users(id) ON DELETE CASCADE, email TEXT, until INTEGER NOT NULL);
 ";
 
@@ -45,6 +46,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "foreign_keys", true)?;
     db.execute_batch(SCHEMA)?;
+    // version 0.2 did not note when a Mac had last sent its messages
+    if !db.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='sent'")?.exists([])? {
+        db.execute_batch("BEGIN; ALTER TABLE devices ADD COLUMN sent INTEGER NOT NULL DEFAULT 0; ALTER TABLE devices ADD COLUMN warned INTEGER NOT NULL DEFAULT 0; UPDATE devices SET sent=seen; COMMIT;")?;
+    }
     Ok(db)
 }
 
@@ -104,6 +109,32 @@ pub fn who(db: &Connection, table: &str, token: &str, now: i64) -> Result<Option
     Ok(db.query_row(&sql, [hash], |r| Ok(Me { user: r.get(0)?, admin: r.get(1)?, device })).optional()?)
 }
 
+/// A Mac has sent its messages: it is not silent any more.
+pub fn sent(db: &Connection, me: &Me, now: i64) -> Result<()> {
+    db.execute("UPDATE devices SET sent=?3, warned=0 WHERE user=?1 AND substr(hash,1,16)=?2", params![me.user, me.device, now])?;
+    Ok(())
+}
+
+pub const SILENCE: i64 = 3 * 86400;
+pub struct Silent {
+    pub hash: String,
+    pub name: String,
+    pub email: String,
+    pub lang: String,
+    pub days: i64,
+}
+/// Macs that have sent nothing for three days, and whose owner was not told yet.
+pub fn silent(db: &Connection, now: i64) -> Result<Vec<Silent>> {
+    Ok(db
+        .prepare("SELECT d.hash, d.name, u.email, u.lang, (?1-d.sent)/86400 FROM devices d JOIN users u ON u.id=d.user WHERE d.warned=0 AND d.sent<=?1-?2 AND u.email IS NOT NULL")?
+        .query_map([now, SILENCE], |r| Ok(Silent { hash: r.get(0)?, name: r.get(1)?, email: r.get(2)?, lang: r.get(3)?, days: r.get(4)? }))?
+        .collect::<std::result::Result<_, _>>()?)
+}
+pub fn warned(db: &Connection, hash: &str) -> Result<()> {
+    db.execute("UPDATE devices SET warned=1 WHERE hash=?1", [hash])?;
+    Ok(())
+}
+
 /// A ticket opens the door once: to create an account, or to choose a new password when it names one.
 pub fn ticket(db: &Connection, secret: &str, user: Option<i64>, email: Option<&str>, until: i64) -> Result<()> {
     if user.is_some() {
@@ -150,7 +181,7 @@ pub fn migrate(dir: &Path, db: &mut Connection, now: i64) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute("INSERT OR IGNORE INTO users VALUES(1,'admin',NULL,?1,1,'fr',?2)", params![password, now])?;
     for (h, n, c, s) in &devices {
-        tx.execute("INSERT OR IGNORE INTO devices VALUES(?1,1,?2,?3,?4)", params![h, n, c, s])?;
+        tx.execute("INSERT OR IGNORE INTO devices(hash,user,name,created,seen,sent) VALUES(?1,1,?2,?3,?4,?4)", params![h, n, c, s])?;
     }
     for (h, c, s) in sessions {
         tx.execute("INSERT OR IGNORE INTO sessions VALUES(?1,1,?2,?3)", params![h, c, s])?;
@@ -216,6 +247,31 @@ mod tests {
         assert!(who(&db, "sessions", &sb, 7).unwrap().is_none() && who(&db, "sessions", &sa, 7).unwrap().is_some());
         set_password(&db, a, "yyyyyyyy", "").unwrap();
         assert!(who(&db, "sessions", &sa, 7).unwrap().is_none());
+    }
+
+    #[test]
+    fn one_word_for_each_silence() {
+        let path = std::env::temp_dir().join(format!("imwassage-silence-{}.db", std::process::id()));
+        // as version 0.2 left it
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&SCHEMA.replace(",\n  sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0", "")).unwrap();
+        let (a, b) = (add(&old, "a", Some("a@example.com"), "xxxxxxxx", "fr", 1).unwrap(), add(&old, "b", None, "xxxxxxxx", "en", 1).unwrap());
+        for (h, u) in [("a".repeat(64), a), ("b".repeat(64), b)] {
+            old.execute("INSERT INTO devices VALUES(?1,?2,'Mac',1,1000)", params![h, u]).unwrap();
+        }
+        drop(old);
+        let db = open(&path).unwrap();
+        assert!(silent(&db, 1000 + SILENCE - 1).unwrap().is_empty());
+        let s = silent(&db, 1000 + SILENCE).unwrap();
+        // the other one has no address
+        assert_eq!((s.len(), s[0].days, s[0].email.as_str()), (1, 3, "a@example.com"));
+        warned(&db, &s[0].hash).unwrap();
+        assert!(silent(&db, 9 * SILENCE).unwrap().is_empty());
+        sent(&db, &Me { user: a, admin: true, device: "a".repeat(16) }, 9 * SILENCE).unwrap();
+        assert!(silent(&db, 9 * SILENCE + 5).unwrap().is_empty());
+        assert_eq!(silent(&db, 10 * SILENCE).unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

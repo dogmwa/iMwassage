@@ -184,6 +184,24 @@ async fn armour(req: Request, next: Next) -> Response {
     res
 }
 
+/// Version of the Mac app that goes with this server. An older app then says that it can be updated.
+fn mac_version() -> &'static str {
+    let plist = include_str!("../../mac/Info.plist");
+    plist.split_once("CFBundleShortVersionString</key><string>").and_then(|(_, r)| r.split_once('<')).map_or("", |(v, _)| v)
+}
+
+/// The Mac app, when its disk image was put in the data folder. Otherwise, where the project keeps it.
+async fn mac_app(State(app): Shared, req: Request) -> Reply<Response> {
+    let path = app.dir.join("iMwassage.dmg");
+    if !path.exists() {
+        return Ok(axum::response::Redirect::temporary(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest")).into_response());
+    }
+    let mut res = tower_http::services::ServeFile::new(path).oneshot(req).await?.map(Body::new);
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-apple-diskimage"));
+    res.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"iMwassage-{}.dmg\"", mac_version()))?);
+    Ok(res.into_response())
+}
+
 // --- signing in
 
 fn signed_in(token: &str, headers: &HeaderMap) -> Response {
@@ -204,7 +222,7 @@ async fn hello(State(app): Shared, headers: HeaderMap) -> Reply {
             Ok((accounts::count(db)?, signed, store::get(db, "mail")?.is_some()))
         })
         .await?;
-    Ok(Json(json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail})))
+    Ok(Json(json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail, "mac": mac_version()})))
 }
 
 #[derive(Deserialize)]
@@ -505,7 +523,7 @@ async fn status(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
     let (who, devices) = app
         .with(move |db| {
             let devices: Vec<Value> = db
-                .prepare("SELECT hash,name,created,seen FROM devices WHERE user=?1 ORDER BY created")?
+                .prepare("SELECT hash,name,created,sent FROM devices WHERE user=?1 ORDER BY created")?
                 .query_map([id], |r| {
                     let hash: String = r.get(0)?;
                     Ok(json!({"id": &hash[..16], "name": r.get::<_, String>(1)?, "created": r.get::<_, i64>(2)?, "seen": r.get::<_, i64>(3)?}))
@@ -661,7 +679,7 @@ async fn pair(State(app): Shared, Json(p): Json<Pair>) -> Reply {
     let (hash, label) = (auth::digest(&token), name.clone());
     let owner = app
         .with(move |db| {
-            db.execute("INSERT INTO devices VALUES(?1,?2,?3,?4,?4)", params![hash, user, label, now()])?;
+            db.execute("INSERT INTO devices(hash,user,name,created,seen,sent) VALUES(?1,?2,?3,?4,?4,?4)", params![hash, user, label, now()])?;
             accounts::by_id(db, user)
         })
         .await?;
@@ -733,7 +751,10 @@ async fn commit(State(app): Shared, Extension(me): Extension<Me>, Json(m): Json<
 }
 
 /// Files we still want. The Mac checks by itself that each path is inside its Messages folder.
+/// It asks once its messages and contacts are in: the right moment to note that all is well.
 async fn wanted(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
+    let mac = me.clone();
+    app.with(move |db| accounts::sent(db, &mac, now())).await?;
     Ok(Json(
         app.mine(&me, |db| {
             let keep = |k: &str| anyhow::Ok(store::get(db, k)?.as_deref() != Some("0"));
@@ -833,6 +854,29 @@ async fn contacts(State(app): Shared, Extension(me): Extension<Me>, Json(people)
     Ok(Json(json!({"contacts": n})))
 }
 
+// --- Macs gone silent
+
+/// Looks every hour. The first look waits too: after a stop of the server, Macs need a moment to come back.
+async fn watch(app: Arc<App>) {
+    let pause = std::time::Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 3600 });
+    loop {
+        tokio::time::sleep(pause).await;
+        if let Err(e) = warn(&app).await {
+            eprintln!("watch: {}", e.1);
+        }
+    }
+}
+async fn warn(app: &App) -> Result<(), Fail> {
+    let Some(mail) = app.mail().await? else { return Ok(()) };
+    for s in app.with(|db| accounts::silent(db, now())).await? {
+        match mail.send(&s.email, &s.lang, &mail::Letter::Silent(s.name, s.days)).await {
+            Ok(()) => app.with(move |db| accounts::warned(db, &s.hash)).await?,
+            Err(e) => eprintln!("mail: {e:#}"),
+        }
+    }
+    Ok(())
+}
+
 // --- the page
 
 async fn page(req: Request) -> Response {
@@ -849,7 +893,7 @@ async fn page(req: Request) -> Response {
         };
     }
     let found = web!("style.css" => "text/css", "langues.js" => "text/javascript", "fond.js" => "text/javascript",
-        "effets.js" => "text/javascript", "serveur.js" => "text/javascript", "app.js" => "text/javascript");
+        "effets.js" => "text/javascript", "serveur.js" => "text/javascript", "papier.js" => "text/javascript", "app.js" => "text/javascript");
     match found {
         Some((mime, body)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -923,6 +967,7 @@ async fn main() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     let router = Router::new()
         .route("/api/hello", get(hello))
+        .route("/app", get(mac_app))
         .route("/api/ticket", post(ticket))
         .route("/api/join", post(join))
         .route("/api/forgot", post(forgot))
@@ -934,7 +979,8 @@ async fn main() -> anyhow::Result<()> {
         .fallback(page)
         .layer(middleware::from_fn(armour))
         .layer(tower_http::compression::CompressionLayer::new())
-        .with_state(app);
+        .with_state(app.clone());
+    tokio::spawn(watch(app));
     let address = std::env::var("IMWASSAGE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
     println!("listening on {address}");
     axum::serve(tokio::net::TcpListener::bind(&address).await?, router)
@@ -944,4 +990,13 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_app_has_a_version() {
+        let v: Vec<u32> = super::mac_version().split('.').map(|n| n.parse().unwrap()).collect();
+        assert_eq!(v.len(), 3);
+    }
 }
