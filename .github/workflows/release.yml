@@ -28,40 +28,6 @@ jobs:
           grep -q "^## $v " CHANGELOG.md
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-  linux:
-    needs: version
-    strategy:
-      matrix:
-        include:
-          - { runner: ubuntu-latest, arch: x86_64 }
-          - { runner: ubuntu-24.04-arm, arch: aarch64 }
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build
-        run: |
-          docker buildx create --use
-          docker buildx build --target binary --output type=local,dest=out .
-          cp server/imwassage.service LICENSE out/
-          tar czf imwassage-linux-${{ matrix.arch }}.tar.gz -C out imwassage imwassage.service LICENSE
-      - name: Image for this processor
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --push --provenance=false -t "$IMAGE:${{ needs.version.outputs.version }}-${{ matrix.arch }}" \
-            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label org.opencontainers.image.description="Your iMessage history, on your own server, in any browser" \
-            --label org.opencontainers.image.licenses=GPL-3.0-or-later \
-            --label org.opencontainers.image.version=${{ needs.version.outputs.version }} .
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux-${{ matrix.arch }}
-          path: imwassage-linux-*.tar.gz
-
   mac:
     needs: version
     runs-on: macos-26
@@ -88,6 +54,43 @@ jobs:
         with:
           name: mac
           path: mac/build/iMwassage.dmg
+
+  linux:
+    needs: [version, mac]
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      # the server carries the Mac app, which gets its updates there
+      - uses: actions/download-artifact@v8
+        with: { name: mac, path: mac/build }
+      - name: Build
+        run: |
+          docker buildx create --use
+          docker buildx build --target binary --output type=local,dest=out .
+          cp server/imwassage.service LICENSE out/
+          tar czf imwassage-linux-${{ matrix.arch }}.tar.gz -C out imwassage imwassage.service LICENSE
+      - name: Image for this processor
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --push --provenance=false -t "$IMAGE:${{ needs.version.outputs.version }}-${{ matrix.arch }}" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.description="Your iMessage history, on your own server, in any browser" \
+            --label org.opencontainers.image.licenses=GPL-3.0-or-later \
+            --label org.opencontainers.image.version=${{ needs.version.outputs.version }} .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: imwassage-linux-*.tar.gz
 
   publish:
     needs: [version, linux, mac]

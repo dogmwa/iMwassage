@@ -1,6 +1,8 @@
 *
 !server/Cargo.toml
 !server/Cargo.lock
+!server/build.rs
 !server/src
 !web
 !mac/Info.plist
+!mac/build/iMwassage.dmg

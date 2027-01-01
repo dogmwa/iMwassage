@@ -7,7 +7,9 @@ RUN mkdir server/src && echo 'fn main() {}' > server/src/main.rs \
  && cargo build --release --locked --manifest-path server/Cargo.toml
 COPY server server
 COPY web web
-COPY mac/Info.plist mac/Info.plist
+COPY mac/Info.plist mac/
+# the Mac app goes into the server when it was built first; the letter in brackets lets it be absent
+COPY mac/Info.plist mac/build/iMwassage.dm[g] mac/build/
 RUN touch server/src/main.rs \
  && cargo build --release --locked --manifest-path server/Cargo.toml \
  && mkdir /data
