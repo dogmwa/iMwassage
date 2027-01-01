@@ -37,17 +37,30 @@ const Serveur = {
         p.textContent = T.erreurs.ticket;
       }
     this.montreEntree(mode, h);
+    const raison = /^#sso=([a-z]+)$/.exec(location.hash)?.[1];
+    if (raison) {
+      history.replaceState(null, "", "/");
+      p.textContent = this.raison(raison);
+    }
     if (t) {
       $("#m").value = t.email || "";
       p.textContent = t.new ? T.invite : T.change.replace("{qui}", t.name);
     }
   },
+  raison: (r) => T.erreurs["sso-" + r] || T.erreurs["sso-provider"],
   montreEntree(mode, h = this.h) {
     this.h = h;
     this.mode = mode;
     const L = $("#login"),
       neuf = mode != "entree" && mode != "oublie";
-    L.className = mode + (mode == "entree" && h.one ? " seul" : "") + (mode == "entree" && h.mail ? " poste" : "");
+    L.className =
+      mode +
+      (mode == "entree" && h.one ? " seul" : "") +
+      (mode == "entree" && h.mail ? " poste" : "") +
+      (h.sso && (mode == "entree" || mode == "invite") ? " unique" + (h.password ? "" : " sansmdp") : "");
+    $("#sso").textContent = T.sso.replace("Pocket ID", h.sso);
+    $("#sso").className = h.password ? "lien" : "plein";
+    $("#sso").onclick = () => (location.href = `/sso?lang=${racine.lang}` + (mode == "invite" ? `&ticket=${this.billet}` : ""));
     if (mode == "neuf") $("#login p").textContent = T.bienvenue;
     if (mode == "oublie") $("#login p").textContent = T.oublie;
     $("#p").placeholder = neuf ? T.nouveau : T.mdp;
@@ -88,6 +101,12 @@ const Serveur = {
   async debut() {
     const h = await (await fetch("/api/hello")).json();
     if (!h.signed || /^#ticket=/.test(location.hash)) return this.porte();
+    this.h = h;
+    const raison = /^#sso=([a-z]+)$/.exec(location.hash)?.[1];
+    if (raison) {
+      history.replaceState(null, "", "/");
+      feuille(`<header>${ech(h.sso || "")}</header><p class="aide" style="margin-top:16px">${this.raison(raison)}</p>`);
+    }
     await this.liste();
     if (cur) ouvrir(cur);
     if (cur && !tel) this.charge(cur);
@@ -340,7 +359,7 @@ const Serveur = {
   champ: (n, t, v = "", o = "") => `<label>${t}<input name="${n}" value="${ech(v ?? "")}" autocomplete="off" ${o}></label>`,
   macs() {
     const m = this.etat.me || {};
-    return `<h3>${T.compte}</h3><div class="groupe">${this.ligne("compte", ech(m.name || ""), m.email || "")}${this.ligne("secret", T.changer)}</div><h3>${T.mac}</h3><div class="groupe">${(this.etat.devices || []).map((d) => `<div><span>${ech(d.name)}<small>${T.vuLe} ${quand(new Date(d.seen * 1e3))}</small></span><button class="oter" data-oter="${d.id}">${T.oter}</button></div>`).join("")}<button data-relier>${T.relier}</button></div>${m.admin ? `<h3>${T.instance}</h3><div class="groupe">${this.ligne("gens", T.comptes)}${this.ligne("poste", T.poste)}</div>` : ""}`;
+    return `<h3>${T.compte}</h3><div class="groupe">${this.ligne("compte", ech(m.name || ""), m.email || "")}${this.ligne("secret", m.password ? T.changer : T.choisir)}${this.h?.sso ? (m.sso ? `<div><span>${ech(this.h.sso)}</span><span class="suite">${T.relie}</span></div>` : this.ligne("relieSso", ech(this.h.sso), T.relierCompte)) : ""}</div><h3>${T.mac}</h3><div class="groupe">${(this.etat.devices || []).map((d) => `<div><span>${ech(d.name)}<small>${T.vuLe} ${quand(new Date(d.seen * 1e3))}</small></span><button class="oter" data-oter="${d.id}">${T.oter}</button></div>`).join("")}<button data-relier>${T.relier}</button></div>${m.admin ? `<h3>${T.instance}</h3><div class="groupe">${this.ligne("gens", T.comptes)}${this.ligne("poste", T.poste)}${this.ligne("unique", T.connexion)}</div>` : ""}`;
   },
   // a sheet to fill in: "envoi" receives the fields and decides where to go next
   remplir(titre, h, envoi, ok = T.enregistrer, retour = reglages) {
@@ -377,17 +396,20 @@ const Serveur = {
     const m = this.etat.me;
     this.remplir(
       T.compte,
-      `<div class="groupe" style="margin-top:16px">${this.champ("name", T.nom, m.name)}${this.champ("email", T.email, m.email, 'type="email"')}</div><div class="groupe" style="margin-top:16px">${this.champ("current", T.actuel, "", 'type="password" autocomplete="current-password"')}</div>`,
+      `<div class="groupe" style="margin-top:16px">${this.champ("name", T.nom, m.name)}${this.champ("email", T.email, m.email, 'type="email"')}</div>${m.password ? `<div class="groupe" style="margin-top:16px">${this.actuel()}</div>` : ""}`,
       async (v) => {
         await this.demande("POST", "/api/account", v);
         await this.relit();
       },
     );
   },
+  actuel: () => Serveur.champ("current", T.actuel, "", 'type="password" autocomplete="current-password"'),
+  relieSso: () => (location.href = `/sso?link=true&lang=${racine.lang}`),
   secret() {
+    const a = this.etat.me.password;
     this.remplir(
-      T.changer,
-      `<div class="groupe" style="margin-top:16px">${this.champ("current", T.actuel, "", 'type="password" autocomplete="current-password"')}${this.champ("password", T.nouveau, "", 'type="password" autocomplete="new-password"')}</div><p class="aide" style="margin-top:12px">${T.ailleurs}</p>`,
+      a ? T.changer : T.choisir,
+      `<div class="groupe" style="margin-top:16px">${a ? this.actuel() : ""}${this.champ("password", T.nouveau, "", 'type="password" autocomplete="new-password"')}</div><p class="aide" style="margin-top:12px">${T.ailleurs}</p>`,
       async (v) => {
         await this.demande("POST", "/api/account", v);
         await this.relit();
@@ -454,6 +476,22 @@ const Serveur = {
       T.essayer,
     );
     $("#sheet [name=security]").onchange = (e) => ($("#sheet [name=port]").value = { tls: 465, starttls: 587, none: 25 }[e.target.value]);
+  },
+  async unique() {
+    const s = (await this.demande("GET", "/api/admin/sso")) || { name: "Pocket ID", url: location.origin, password: true };
+    this.remplir(
+      T.connexion,
+      `<div class="groupe" style="margin-top:16px">${this.champ("name", T.nomBouton, s.name)}${this.champ("issuer", T.adresse, s.issuer, 'placeholder="https://id.example.com"')}${this.champ("client", T.client, s.client)}${this.champ("secret", T.secret, "", `type="password" autocomplete="new-password" placeholder="${s.secret ? "••••••••" : ""}"`)}${this.champ("url", T.adresseSite, s.url)}</div><div class="groupe" style="margin-top:16px"><label>${T.motdepasse}<input type="checkbox" id="mdpAussi" ${s.password ? "checked" : ""}></label></div><p class="aide" style="margin-top:12px">${T.aideSso}</p><div class="groupe"><div class="copie"></div></div>`,
+      async (v) => {
+        await this.demande("POST", "/api/admin/sso", { ...v, password: $("#mdpAussi").checked });
+        this.h = await (await fetch("/api/hello")).json();
+        await this.relit();
+      },
+    );
+    const u = $("#sheet [name=url]"),
+      montre = () => ($("#sheet .copie").textContent = u.value.trim().replace(/\/+$/, "") + "/sso/callback");
+    u.oninput = montre;
+    montre();
   },
   async relie() {
     const r = await this.demande("POST", "/api/pairing");

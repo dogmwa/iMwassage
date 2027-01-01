@@ -8,7 +8,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE,
-  password TEXT NOT NULL, admin INTEGER NOT NULL, lang TEXT NOT NULL, created INTEGER NOT NULL);
+  password TEXT NOT NULL, admin INTEGER NOT NULL, lang TEXT NOT NULL, created INTEGER NOT NULL, sso TEXT);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL,
   sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0);
@@ -30,9 +30,11 @@ pub struct User {
     pub password: String,
     pub admin: bool,
     pub lang: String,
+    /// Issuer and subject given by single sign-on.
+    pub sso: Option<String>,
 }
 
-const USER: &str = "SELECT id,name,email,password,admin,lang FROM users";
+const USER: &str = "SELECT id,name,email,password,admin,lang,sso FROM users";
 fn user(r: &Row) -> imessage_database::rusqlite::Result<User> {
     Ok(User {
         id: r.get(0)?,
@@ -41,6 +43,7 @@ fn user(r: &Row) -> imessage_database::rusqlite::Result<User> {
         password: r.get(3)?,
         admin: r.get(4)?,
         lang: r.get(5)?,
+        sso: r.get(6)?,
     })
 }
 
@@ -57,6 +60,11 @@ pub fn open(path: &Path) -> Result<Connection> {
     if !db.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='sent'")?.exists([])? {
         db.execute_batch("BEGIN; ALTER TABLE devices ADD COLUMN sent INTEGER NOT NULL DEFAULT 0; ALTER TABLE devices ADD COLUMN warned INTEGER NOT NULL DEFAULT 0; UPDATE devices SET sent=seen; COMMIT;")?;
     }
+    // version 0.3 had no single sign-on
+    if db.prepare("SELECT sso FROM users").is_err() {
+        db.execute("ALTER TABLE users ADD COLUMN sso TEXT", [])?;
+    }
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_sso ON users(sso)", [])?;
     Ok(db)
 }
 
@@ -93,11 +101,12 @@ pub fn taken(db: &Connection, name: &str, email: Option<&str>, except: i64) -> R
     )? > 0)
 }
 
-pub fn add(db: &Connection, name: &str, email: Option<&str>, password: &str, lang: &str, now: i64) -> Result<i64> {
+/// Without a password, single sign-on is the only way in.
+pub fn add(db: &Connection, name: &str, email: Option<&str>, password: Option<&str>, lang: &str, now: i64) -> Result<i64> {
     let admin = count(db)? == 0;
     db.execute(
         "INSERT INTO users(name,email,password,admin,lang,created) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![name, email, auth::hash(password)?, admin, lang, now],
+        params![name, email, password.map(auth::hash).transpose()?.unwrap_or_default(), admin, lang, now],
     )?;
     Ok(db.last_insert_rowid())
 }
@@ -133,6 +142,68 @@ pub fn who(db: &Connection, table: &str, token: &str, now: i64) -> Result<Option
             })
         })
         .optional()?)
+}
+
+/// Who comes back from single sign-on.
+pub struct Guest {
+    pub key: String,
+    /// Only when the provider says that it was checked.
+    pub email: Option<String>,
+    pub name: Option<String>,
+}
+
+/// The account of this person: the one already linked, the one with the same address, or a new one when there is an invitation.
+/// `link` is the account that asked to be linked, from its settings.
+pub fn welcome(db: &Connection, g: &Guest, link: Option<i64>, invitation: Option<&str>, lang: &str, now: i64) -> Result<Result<i64, &'static str>> {
+    let known = db.query_row(&format!("{USER} WHERE sso=?1"), [&g.key], user).optional()?;
+    if let Some(id) = link {
+        return Ok(match known {
+            Some(u) if u.id != id => Err("taken"),
+            _ => {
+                db.execute("UPDATE users SET sso=?2 WHERE id=?1", params![id, g.key])?;
+                Ok(id)
+            }
+        });
+    }
+    if let Some(u) = known {
+        return Ok(Ok(u.id));
+    }
+    if let Some(mail) = &g.email
+        && let Some(u) = db.query_row(&format!("{USER} WHERE email=?1"), [mail], user).optional()?
+    {
+        if u.sso.is_some() {
+            return Ok(Err("taken"));
+        }
+        db.execute("UPDATE users SET sso=?2 WHERE id=?1", params![u.id, g.key])?;
+        return Ok(Ok(u.id));
+    }
+    let Some(secret) = invitation else { return Ok(Err("unknown")) };
+    if !matches!(read_ticket(db, secret, now)?, Some((None, _))) {
+        return Ok(Err("ticket"));
+    }
+    let base: String = g
+        .name
+        .as_deref()
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(30)
+        .collect();
+    let base = Some(base.trim()).filter(|b| !b.is_empty()).unwrap_or("user");
+    let mut name = base.to_string();
+    for n in 2.. {
+        if !taken(db, &name, None, 0)? {
+            break;
+        }
+        name = format!("{base} {n}");
+    }
+    let id = add(db, &name, g.email.as_deref(), None, lang, now)?;
+    db.execute("UPDATE users SET sso=?2 WHERE id=?1", params![id, g.key])?;
+    use_ticket(db, secret)?;
+    Ok(Ok(id))
 }
 
 /// A Mac has sent its messages: it is not silent any more.
@@ -220,7 +291,10 @@ pub fn migrate(dir: &Path, db: &mut Connection, now: i64) -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
 
     let tx = db.transaction()?;
-    tx.execute("INSERT OR IGNORE INTO users VALUES(1,'admin',NULL,?1,1,'fr',?2)", params![password, now])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO users(id,name,password,admin,lang,created) VALUES(1,'admin',?1,1,'fr',?2)",
+        params![password, now],
+    )?;
     for (h, n, c, s) in &devices {
         tx.execute(
             "INSERT OR IGNORE INTO devices(hash,user,name,created,seen,sent) VALUES(?1,1,?2,?3,?4,?4)",
@@ -262,9 +336,9 @@ mod tests {
     #[test]
     fn people() {
         let db = open(Path::new(":memory:")).unwrap();
-        let a = add(&db, "Camille", Some("camille@example.com"), "correct horse", "fr", 1).unwrap();
+        let a = add(&db, "Camille", Some("camille@example.com"), Some("correct horse"), "fr", 1).unwrap();
         assert!(find(&db, "").unwrap().unwrap().admin);
-        let b = add(&db, "Hugo", None, "battery staple", "en", 1).unwrap();
+        let b = add(&db, "Hugo", None, Some("battery staple"), "en", 1).unwrap();
         assert!(!by_id(&db, b).unwrap().unwrap().admin && find(&db, "").unwrap().is_none());
         assert_eq!(find(&db, "CAMILLE@example.com").unwrap().unwrap().id, a);
         assert!(taken(&db, "hugo", None, a).unwrap() && !taken(&db, "hugo", None, b).unwrap());
@@ -274,7 +348,7 @@ mod tests {
     #[test]
     fn tickets_work_once_and_expire() {
         let db = open(Path::new(":memory:")).unwrap();
-        let (a, link, code) = (add(&db, "a", None, "xxxxxxxx", "fr", 1).unwrap(), auth::token(), auth::code());
+        let (a, link, code) = (add(&db, "a", None, Some("xxxxxxxx"), "fr", 1).unwrap(), auth::token(), auth::code());
         ticket(&db, &link, None, Some("x@example.com"), 100).unwrap();
         ticket(&db, &code, Some(a), None, 100).unwrap();
         assert_eq!(read_ticket(&db, &link, 50).unwrap().unwrap().1.unwrap(), "x@example.com");
@@ -291,11 +365,41 @@ mod tests {
     }
 
     #[test]
+    fn single_sign_on() {
+        let db = open(Path::new(":memory:")).unwrap();
+        let a = add(&db, "Camille", Some("camille@example.com"), Some("xxxxxxxx"), "fr", 1).unwrap();
+        let guest = |key: &str, email: Option<&str>| Guest {
+            key: key.into(),
+            email: email.map(String::from),
+            name: Some("Camille".into()),
+        };
+        // an address that was not checked opens nothing
+        assert_eq!(welcome(&db, &guest("i 1", None), None, None, "fr", 1).unwrap(), Err("unknown"));
+        assert_eq!(welcome(&db, &guest("i 1", Some("Camille@example.com")), None, None, "fr", 1).unwrap(), Ok(a));
+        // linked now, whatever becomes of the address; and nobody else can take it over
+        assert_eq!(welcome(&db, &guest("i 1", None), None, None, "fr", 1).unwrap(), Ok(a));
+        assert_eq!(
+            welcome(&db, &guest("i 2", Some("camille@example.com")), None, None, "fr", 1).unwrap(),
+            Err("taken")
+        );
+        let (link, reset) = (auth::token(), auth::token());
+        ticket(&db, &link, None, None, 100).unwrap();
+        ticket(&db, &reset, Some(a), None, 100).unwrap();
+        assert_eq!(welcome(&db, &guest("i 3", None), None, Some(&reset), "fr", 1).unwrap(), Err("ticket"));
+        let b = welcome(&db, &guest("i 3", Some("b@example.com")), None, Some(&link), "fr", 1).unwrap().unwrap();
+        let u = by_id(&db, b).unwrap().unwrap();
+        assert!(u.name == "Camille 2" && !u.admin && !auth::check_password(&u.password, ""));
+        assert_eq!(welcome(&db, &guest("i 4", None), None, Some(&link), "fr", 1).unwrap(), Err("ticket"));
+        assert_eq!(welcome(&db, &guest("i 1", None), Some(b), None, "fr", 1).unwrap(), Err("taken"));
+        assert_eq!(welcome(&db, &guest("i 5", None), Some(b), None, "fr", 1).unwrap(), Ok(b));
+    }
+
+    #[test]
     fn removing_someone_closes_their_doors() {
         let db = open(Path::new(":memory:")).unwrap();
         let (a, b) = (
-            add(&db, "a", None, "xxxxxxxx", "fr", 1).unwrap(),
-            add(&db, "b", None, "xxxxxxxx", "fr", 1).unwrap(),
+            add(&db, "a", None, Some("xxxxxxxx"), "fr", 1).unwrap(),
+            add(&db, "b", None, Some("xxxxxxxx"), "fr", 1).unwrap(),
         );
         let (sa, sb) = (open_session(&db, a, 5).unwrap(), open_session(&db, b, 5).unwrap());
         assert_eq!(who(&db, "sessions", &sb, 6).unwrap().unwrap().user, b);
@@ -313,8 +417,8 @@ mod tests {
         old.execute_batch(&SCHEMA.replace(",\n  sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0", ""))
             .unwrap();
         let (a, b) = (
-            add(&old, "a", Some("a@example.com"), "xxxxxxxx", "fr", 1).unwrap(),
-            add(&old, "b", None, "xxxxxxxx", "en", 1).unwrap(),
+            add(&old, "a", Some("a@example.com"), Some("xxxxxxxx"), "fr", 1).unwrap(),
+            add(&old, "b", None, Some("xxxxxxxx"), "en", 1).unwrap(),
         );
         for (h, u) in [("a".repeat(64), a), ("b".repeat(64), b)] {
             old.execute("INSERT INTO devices VALUES(?1,?2,'Mac',1,1000)", params![h, u]).unwrap();

@@ -2607,3 +2607,11 @@ html.papier,
   color: var(--accent);
   text-decoration: none;
 }
+.vif .unique #sso {
+  display: block;
+}
+.sansmdp > .groupe,
+.sansmdp > [data-t="entrer"],
+.sansmdp > #oubli {
+  display: none !important;
+}

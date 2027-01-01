@@ -2,6 +2,7 @@ mod accounts;
 mod auth;
 mod import;
 mod mail;
+mod oidc;
 mod store;
 mod sync;
 mod view;
@@ -39,6 +40,8 @@ struct App {
     pairing: Mutex<HashMap<String, (i64, i64)>>,
     /// Failed attempts for each name: count, and when the last one happened.
     failures: Mutex<HashMap<String, (u32, i64)>>,
+    /// People gone to the single sign-on page, by state.
+    trips: Mutex<HashMap<String, oidc::Trip>>,
     importing: tokio::sync::Mutex<()>,
 }
 type Shared = State<Arc<App>>;
@@ -122,6 +125,13 @@ impl App {
     async fn mail(&self) -> Result<Option<mail::Settings>, Fail> {
         self.with(|db| Ok(store::get(db, "mail")?.and_then(|m| serde_json::from_str(&m).ok()))).await
     }
+    async fn sso(&self) -> Result<Option<oidc::Settings>, Fail> {
+        self.with(|db| Ok(store::get(db, "sso")?.and_then(|m| serde_json::from_str(&m).ok()))).await
+    }
+    /// False when the administrator wants single sign-on only.
+    async fn passwords(&self) -> Result<bool, Fail> {
+        Ok(self.sso().await?.is_none_or(|s| s.password))
+    }
     /// Sends without making anyone wait. Problems go to the log.
     async fn write(&self, to: Option<String>, lang: String, letter: mail::Letter) -> Result<(), Fail> {
         if let (Some(m), Some(to)) = (self.mail().await?, to) {
@@ -136,12 +146,15 @@ impl App {
 }
 
 fn cookie(headers: &HeaderMap) -> Option<&str> {
+    cookie_named(headers, "imwassage=")
+}
+fn cookie_named<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|c| c.trim().strip_prefix("imwassage="))
+        .find_map(|c| c.trim().strip_prefix(name))
 }
 
 // --- doors: one for browsers, one for Macs
@@ -210,37 +223,60 @@ fn mac_version() -> &'static str {
         .map_or("", |(v, _)| v)
 }
 
-/// The Mac app, when its disk image was put in the data folder. Otherwise, where the project keeps it.
-async fn mac_app(State(app): Shared, req: Request) -> Reply<Response> {
-    let path = app.dir.join("iMwassage.dmg");
-    if !path.exists() {
-        return Ok(axum::response::Redirect::temporary(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest")).into_response());
+/// The disk image of the Mac app, when it was there during the build.
+const MAC_APP: Option<&[u8]> = include!(concat!(env!("OUT_DIR"), "/app.rs"));
+
+fn disk_image(app: &'static [u8]) -> Response {
+    let name = format!("attachment; filename=\"iMwassage-{}.dmg\"", mac_version());
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-apple-diskimage".to_string()),
+            (header::CONTENT_DISPOSITION, name),
+        ],
+        app,
+    )
+        .into_response()
+}
+
+/// For people. Without the app inside, they go where the project keeps it.
+async fn mac_app() -> Response {
+    match MAC_APP {
+        Some(app) => disk_image(app),
+        None => axum::response::Redirect::temporary(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest")).into_response(),
     }
-    let mut res = tower_http::services::ServeFile::new(path).oneshot(req).await?.map(Body::new);
-    res.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-apple-diskimage"));
-    res.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"iMwassage-{}.dmg\"", mac_version()))?,
-    );
-    Ok(res.into_response())
+}
+
+/// For the app, which updates itself.
+async fn mac_update() -> Reply<Response> {
+    MAC_APP.map(disk_image).map_or_else(|| no(StatusCode::NOT_FOUND, "app"), Ok)
 }
 
 // --- signing in
 
-fn signed_in(token: &str, headers: &HeaderMap) -> Response {
-    let secure = headers.get("x-forwarded-proto").is_some_and(|v| v == "https");
-    let c = format!(
+fn safe(headers: &HeaderMap) -> &'static str {
+    if headers.get("x-forwarded-proto").is_some_and(|v| v == "https") {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+fn session_cookie(token: &str, headers: &HeaderMap) -> String {
+    format!(
         "imwassage={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         auth::SESSION_SECONDS,
-        if secure { "; Secure" } else { "" }
-    );
-    ([(header::SET_COOKIE, c)], Json(json!({"ok": true}))).into_response()
+        safe(headers)
+    )
+}
+
+fn signed_in(token: &str, headers: &HeaderMap) -> Response {
+    ([(header::SET_COOKIE, session_cookie(token, headers))], Json(json!({"ok": true}))).into_response()
 }
 
 /// What the sign-in page needs to know. `one` means a single account: no name to ask for.
 async fn hello(State(app): Shared, headers: HeaderMap) -> Reply {
     let token = cookie(&headers).map(String::from);
+    let sso = app.sso().await?;
     let (n, signed, mail) = app
         .with(move |db| {
             let signed = match token {
@@ -251,7 +287,7 @@ async fn hello(State(app): Shared, headers: HeaderMap) -> Reply {
         })
         .await?;
     Ok(Json(
-        json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail, "mac": mac_version()}),
+        json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail, "sso": sso.as_ref().map(|s| &s.name), "password": sso.as_ref().is_none_or(|s| s.password), "mac": mac_version()}),
     ))
 }
 
@@ -262,6 +298,9 @@ struct Login {
     password: String,
 }
 async fn login(State(app): Shared, headers: HeaderMap, Json(l): Json<Login>) -> Reply<Response> {
+    if !app.passwords().await? {
+        return no(StatusCode::FORBIDDEN, "sso-only");
+    }
     if app.blocked(&l.name) {
         return no(StatusCode::TOO_MANY_REQUESTS, "wait");
     }
@@ -329,6 +368,7 @@ async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Re
         return no(StatusCode::BAD_REQUEST, "short");
     }
     let mail = email(&j.email)?;
+    let open = app.passwords().await?;
     let done = app
         .with(move |db| {
             let Some((user, _)) = accounts::read_ticket(db, &j.ticket, now())? else {
@@ -341,6 +381,9 @@ async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Re
                     id
                 }
                 None => {
+                    if !open {
+                        return Ok(Err("sso-only"));
+                    }
                     if !accounts::good_name(j.name.trim()) {
                         return Ok(Err("name"));
                     }
@@ -351,7 +394,7 @@ async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Re
                         &tx,
                         j.name.trim(),
                         mail.as_deref(),
-                        &j.password,
+                        Some(&j.password),
                         if j.lang == "fr" { "fr" } else { "en" },
                         now(),
                     )?
@@ -379,6 +422,9 @@ async fn forgot(State(app): Shared, Json(l): Json<HashMap<String, String>>) -> R
     }
     app.failures.lock().unwrap().insert(key.to_lowercase(), (1, now()));
     app.failed("\r", true);
+    if !app.passwords().await? {
+        return no(StatusCode::FORBIDDEN, "sso-only");
+    }
     let Some(mail) = app.mail().await? else {
         return no(StatusCode::BAD_REQUEST, "mail");
     };
@@ -396,6 +442,146 @@ async fn forgot(State(app): Shared, Json(l): Json<HashMap<String, String>>) -> R
     if let Some((to, lang)) = found {
         app.write(to, lang, mail::Letter::Password(link)).await?;
     }
+    Ok(Json(json!({"ok": true})))
+}
+
+// --- single sign-on. These addresses are outside /api, because people come back to them from another site.
+
+/// Back to the page, which says what went wrong.
+fn sorry(why: &str) -> Response {
+    axum::response::Redirect::to(&format!("/#sso={why}")).into_response()
+}
+
+#[derive(Deserialize)]
+struct Leave {
+    #[serde(default)]
+    ticket: String,
+    #[serde(default)]
+    link: bool,
+    #[serde(default)]
+    lang: String,
+}
+async fn sso_leave(State(app): Shared, headers: HeaderMap, Query(q): Query<Leave>) -> Reply<Response> {
+    let Some(sso) = app.sso().await? else { return Ok(sorry("off")) };
+    let mut link = None;
+    if q.link {
+        // only from our own settings page
+        let here = headers.get("sec-fetch-site").is_none_or(|v| v == "same-origin");
+        let token = cookie(&headers).filter(|_| here).map(String::from);
+        if let Some(t) = token {
+            link = app.with(move |db| accounts::who(db, "sessions", &t, now())).await?.map(|m| m.user);
+        }
+        if link.is_none() {
+            return Ok(sorry("refused"));
+        }
+    }
+    let state = auth::token();
+    let invitation = Some(q.ticket).filter(|t| !t.is_empty());
+    let (to, trip) = match sso.start(&state, invitation, link, q.lang == "fr", now() + 600).await {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("sso: {e:#}");
+            return Ok(sorry("provider"));
+        }
+    };
+    {
+        let mut trips = app.trips.lock().unwrap();
+        trips.retain(|_, t| t.until > now());
+        if trips.len() >= 1000 {
+            return Ok(sorry("wait"));
+        }
+        trips.insert(state.clone(), trip);
+    }
+    let c = format!("imwassage-sso={state}; Path=/sso; HttpOnly; SameSite=Lax; Max-Age=600{}", safe(&headers));
+    Ok(([(header::SET_COOKIE, c)], axum::response::Redirect::to(&to)).into_response())
+}
+
+#[derive(Deserialize)]
+struct Return {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    code: String,
+}
+async fn sso_return(State(app): Shared, headers: HeaderMap, Query(q): Query<Return>) -> Reply<Response> {
+    // the same browser must come back, and only once
+    let same = !q.state.is_empty() && cookie_named(&headers, "imwassage-sso=") == Some(q.state.as_str());
+    let trip = if same { app.trips.lock().unwrap().remove(&q.state) } else { None };
+    let (Some(trip), Some(sso)) = (trip.filter(|t| t.until > now()), app.sso().await?) else {
+        return Ok(sorry("late"));
+    };
+    if q.code.is_empty() {
+        return Ok(sorry("refused"));
+    }
+    let guest = match sso.finish(&trip, &q.code, now()).await {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("sso: {e:#}");
+            return Ok(sorry("provider"));
+        }
+    };
+    let done = app
+        .with(move |db| {
+            let tx = db.transaction()?;
+            let found = accounts::welcome(&tx, &guest, trip.link, trip.invitation.as_deref(), if trip.french { "fr" } else { "en" }, now())?;
+            let token = match found {
+                Ok(id) => Ok(accounts::open_session(&tx, id, now())?),
+                Err(why) => Err(why),
+            };
+            tx.commit()?;
+            Ok(token)
+        })
+        .await?;
+    Ok(match done {
+        Ok(token) => ([(header::SET_COOKIE, session_cookie(&token, &headers))], axum::response::Redirect::to("/")).into_response(),
+        Err(why) => sorry(why),
+    })
+}
+
+/// The secret stays here, like the password of the mail server.
+async fn sso_get(State(app): Shared) -> Reply {
+    Ok(Json(app.sso().await?.map_or(
+        Value::Null,
+        |s| json!({"name": s.name, "issuer": s.issuer, "client": s.client, "secret": !s.secret.is_empty(), "url": s.url, "password": s.password}),
+    )))
+}
+
+/// Kept only if the provider answers. No issuer: no more single sign-on.
+async fn sso_set(State(app): Shared, Extension(me): Extension<Me>, Json(v): Json<Value>) -> Reply {
+    if v["issuer"].as_str().unwrap_or("").trim().is_empty() {
+        let only = app
+            .with(|db| Ok(db.query_row("SELECT count(*) FROM users WHERE password=''", [], |r| r.get::<_, i64>(0))?))
+            .await?;
+        if only > 0 {
+            // they would be locked out
+            return no(StatusCode::BAD_REQUEST, "sso-people");
+        }
+        app.with(|db| Ok(db.execute("DELETE FROM meta WHERE key='sso'", [])?)).await?;
+        return Ok(Json(json!({"ok": true})));
+    }
+    let Ok(mut s) = serde_json::from_value::<oidc::Settings>(v) else {
+        return no(StatusCode::BAD_REQUEST, "sso-fields");
+    };
+    if let Err(e) = s.check().await {
+        return Err(Fail(StatusCode::BAD_REQUEST, format!("sso-fields: {e:#}")));
+    }
+    if s.secret.is_empty() {
+        // never send a known secret to another provider
+        s.secret = app
+            .sso()
+            .await?
+            .filter(|o| o.issuer == s.issuer && o.client == s.client)
+            .map(|o| o.secret)
+            .unwrap_or_default();
+    }
+    if !s.password {
+        let mine = app.with(move |db| accounts::by_id(db, me.user)).await?.and_then(|u| u.sso);
+        if !mine.is_some_and(|k| k.starts_with(&format!("{} ", s.issuer))) {
+            return no(StatusCode::BAD_REQUEST, "sso-first");
+        }
+    }
+    let text = serde_json::to_string(&s)?;
+    app.with(move |db| store::set(db, "sso", &text)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -431,7 +617,8 @@ async fn account(State(app): Shared, Extension(me): Extension<Me>, headers: Head
     let why = app
         .with(move |db| {
             let Some(u) = accounts::by_id(db, me.user)? else { return Ok("sign-in") };
-            if !auth::check_password(&u.password, &a.current) {
+            // an account opened by single sign-on has no password yet
+            if !u.password.is_empty() && !auth::check_password(&u.password, &a.current) {
                 return Ok("password");
             }
             let (name, mail) = (a.name.map_or(u.name, |n| n.trim().to_string()), mail.unwrap_or(u.email));
@@ -591,7 +778,8 @@ async fn status(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
                 })?
                 .collect::<Result<_, _>>()?;
             Ok((
-                accounts::by_id(db, id)?.map(|u| json!({"name": u.name, "email": u.email, "admin": u.admin})),
+                accounts::by_id(db, id)?
+                    .map(|u| json!({"name": u.name, "email": u.email, "admin": u.admin, "password": !u.password.is_empty(), "sso": u.sso.is_some()})),
                 devices,
             ))
         })
@@ -1124,6 +1312,7 @@ async fn main() -> anyhow::Result<()> {
         archives: Mutex::default(),
         pairing: Mutex::default(),
         failures: Mutex::default(),
+        trips: Mutex::default(),
         importing: tokio::sync::Mutex::new(()),
     });
     let manage = Router::new()
@@ -1132,6 +1321,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/admin/people/{id}/reset", post(reset))
         .route("/api/admin/invite", post(invite))
         .route("/api/admin/mail", get(mail_get).post(mail_set))
+        .route("/api/admin/sso", get(sso_get).post(sso_set))
         .route_layer(middleware::from_fn(admin));
     let read = Router::new()
         .merge(manage)
@@ -1149,6 +1339,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/devices/{id}", axum::routing::delete(unpair))
         .route_layer(middleware::from_fn_with_state(app.clone(), browser));
     let write = Router::new()
+        .route("/api/sync/app", get(mac_update))
         .route("/api/sync/manifest", post(manifest))
         .route("/api/sync/blocks/{hash}", put(block))
         .route("/api/sync/commit", post(commit))
@@ -1160,6 +1351,8 @@ async fn main() -> anyhow::Result<()> {
     let router = Router::new()
         .route("/api/hello", get(hello))
         .route("/app", get(mac_app))
+        .route("/sso", get(sso_leave))
+        .route("/sso/callback", get(sso_return))
         .route("/api/ticket", post(ticket))
         .route("/api/join", post(join))
         .route("/api/forgot", post(forgot))
