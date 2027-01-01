@@ -1,11 +1,27 @@
-// Arrière-plans « Couleur », « Ciel », « Eau » et « Aurore », dessinés par la carte graphique.
-// Couleurs relevées sur l'app Messages (iOS et macOS 26).
-const Fond={on:false,init(cv){const g=cv.getContext("webgl",{antialias:false});this.cv=cv;if(!g)return;this.g=g;const p=g.createProgram(),s=(t,x)=>{const o=g.createShader(t);g.shaderSource(o,x);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))console.error(g.getShaderInfoLog(o));g.attachShader(p,o)};
-s(g.VERTEX_SHADER,"attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}");
-s(g.FRAGMENT_SHADER,`precision highp float;uniform vec2 r;uniform float t,k0;
+// "Color", "Sky", "Water" and "Aurora" backgrounds, drawn by the graphics card.
+// Colours measured in the Messages app (iOS and macOS 26).
+const Fond = {
+  on: false,
+  init(cv) {
+    const g = cv.getContext("webgl", { antialias: false });
+    this.cv = cv;
+    if (!g) return;
+    this.g = g;
+    const p = g.createProgram(),
+      s = (t, x) => {
+        const o = g.createShader(t);
+        g.shaderSource(o, x);
+        g.compileShader(o);
+        if (!g.getShaderParameter(o, g.COMPILE_STATUS)) console.error(g.getShaderInfoLog(o));
+        g.attachShader(p, o);
+      };
+    s(g.VERTEX_SHADER, "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}");
+    s(
+      g.FRAGMENT_SHADER,
+      `precision highp float;uniform vec2 r;uniform float t,k0;
 float h(vec2 p){p=fract(p*vec2(123.34,345.45));p+=dot(p,p+34.345);return fract(p.x*p.y);}
 float q(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
-// un rideau : bord net à gauche, longue traîne à droite
+// a curtain: sharp edge on the left, long trail on the right
 float rideau(float s,float w,float net){return s>0.?exp(-s/w*2.4):exp(s/w*net);}
 float fb(vec2 p){return q(p)*.5+q(p*2.03+7.)*.28+q(p*4.1+3.)*.14+q(p*8.3)*.08;}
 vec3 C3(float a,float b,float c){return vec3(a,b,c)/255.;}
@@ -27,7 +43,7 @@ vec3 auroreLarge(vec2 u){float y=u.y,A=min(r.x/r.y,2.2),x=(u.x-.5)*A;
  c+=vec3(0.,.42,.44)*rideau(k+.33*A-o,.10,10.)*f*g*smoothstep(.45,.05,y)*.55;
  c+=vec3(.08,.40,1.)*rideau(k-.27*A+o,.12,9.)*f*g*smoothstep(.34,0.,y)*.55;
  return c;}
-// un faisceau de p à q0 : net à droite, traîne à gauche, plus vif vers le bas
+// a beam from p to q0: sharp on the right, trail on the left, brighter towards the bottom
 float faisceau(vec2 u,vec2 p,vec2 q0,float g,float d,float bas){float s=(u.y-p.y)/(q0.y-p.y),x=u.x-mix(p.x,q0.x,s);
  float n=.62+.6*q(vec2(x*55.+p.x*90.,t*.1))+.25*q(vec2(x*140.,t*.15+p.y*30.));
  return(x<0.?exp(x/g*2.2):exp(-x/d))*n*smoothstep(-.35,.75,s)*(1.-smoothstep(1.-bas,1.+bas*.6,s+.10*q(vec2(x*30.,p.x*9.))));}
@@ -85,13 +101,67 @@ vec3 couleur(vec2 u){float v=u.y,x=u.x,o=t*.03;
  return mix(c,i,smoothstep(-net,net,d));}
 void main(){vec2 u=gl_FragCoord.xy/r;float A=r.x/r.y;vec2 h0=vec2((u.x-.5)*clamp(A/.462,1.,A>1.1?2.3:1.)+.5,1.-u.y);
  vec3 c=k0<.5?(A>1.1?auroreLarge(u):auroreHaute(h0)):k0<1.5?ciel(h0):k0<2.5?eau(h0):couleur(vec2(u.x,1.-u.y));
- c+=(h(gl_FragCoord.xy*.37)-.5)/255.;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`);
-g.linkProgram(p);g.useProgram(p);g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);const l=g.getAttribLocation(p,"a");g.enableVertexAttribArray(l);g.vertexAttribPointer(l,2,g.FLOAT,false,0,0);this.r=g.getUniformLocation(p,"r");this.t=g.getUniformLocation(p,"t");this.k=g.getUniformLocation(p,"k0");
-const calme=matchMedia("(prefers-reduced-motion:reduce)");let av=0;const pas=t=>{requestAnimationFrame(pas);if(this.on&&!this.pause&&t-av>32&&!(calme.matches&&this.fait==this.taille())){av=t;this.trace(calme.matches?0:t/1000)}};requestAnimationFrame(pas)},
-taille(){return this.cv.clientWidth+"x"+this.cv.clientHeight+this.nom},
-NOMS:["aurore","ciel","eau","couleur"],nom:"",
-dessine(k,w,h,t){const g=this.g;if(this.cv.width!=w||this.cv.height!=h){this.cv.width=w;this.cv.height=h}g.viewport(0,0,w,h);g.uniform2f(this.r,w,h);g.uniform1f(this.t,t);g.uniform1f(this.k,this.NOMS.indexOf(k));g.drawArrays(g.TRIANGLES,0,3)},
-trace(t){if(!this.g)return;const d=Math.min(1.5,devicePixelRatio||1);this.dessine(this.nom,this.cv.clientWidth*d|0,this.cv.clientHeight*d|0,t);this.fait=this.taille()},
-// image fixe d'un fond, pour les vignettes
-image(k,w,h){if(!this.g)return"";const id=k+w+"x"+h;if(!this.cache[id]){this.dessine(k,w,h,0);this.cache[id]=this.cv.toDataURL("image/jpeg",.92);if(this.on)this.trace(performance.now()/1000)}return this.cache[id]},cache:{},
-met(k){this.nom=k;this.on=this.NOMS.includes(k);if(this.on)this.trace(performance.now()/1000)}};
+ c+=(h(gl_FragCoord.xy*.37)-.5)/255.;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`,
+    );
+    g.linkProgram(p);
+    g.useProgram(p);
+    g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
+    g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
+    const l = g.getAttribLocation(p, "a");
+    g.enableVertexAttribArray(l);
+    g.vertexAttribPointer(l, 2, g.FLOAT, false, 0, 0);
+    this.r = g.getUniformLocation(p, "r");
+    this.t = g.getUniformLocation(p, "t");
+    this.k = g.getUniformLocation(p, "k0");
+    const calme = matchMedia("(prefers-reduced-motion:reduce)");
+    let av = 0;
+    const pas = (t) => {
+      requestAnimationFrame(pas);
+      if (this.on && !this.pause && t - av > 32 && !(calme.matches && this.fait == this.taille())) {
+        av = t;
+        this.trace(calme.matches ? 0 : t / 1000);
+      }
+    };
+    requestAnimationFrame(pas);
+  },
+  taille() {
+    return this.cv.clientWidth + "x" + this.cv.clientHeight + this.nom;
+  },
+  NOMS: ["aurore", "ciel", "eau", "couleur"],
+  nom: "",
+  dessine(k, w, h, t) {
+    const g = this.g;
+    if (this.cv.width != w || this.cv.height != h) {
+      this.cv.width = w;
+      this.cv.height = h;
+    }
+    g.viewport(0, 0, w, h);
+    g.uniform2f(this.r, w, h);
+    g.uniform1f(this.t, t);
+    g.uniform1f(this.k, this.NOMS.indexOf(k));
+    g.drawArrays(g.TRIANGLES, 0, 3);
+  },
+  trace(t) {
+    if (!this.g) return;
+    const d = Math.min(1.5, devicePixelRatio || 1);
+    this.dessine(this.nom, (this.cv.clientWidth * d) | 0, (this.cv.clientHeight * d) | 0, t);
+    this.fait = this.taille();
+  },
+  // still picture of a background, for the thumbnails
+  image(k, w, h) {
+    if (!this.g) return "";
+    const id = k + w + "x" + h;
+    if (!this.cache[id]) {
+      this.dessine(k, w, h, 0);
+      this.cache[id] = this.cv.toDataURL("image/jpeg", 0.92);
+      if (this.on) this.trace(performance.now() / 1000);
+    }
+    return this.cache[id];
+  },
+  cache: {},
+  met(k) {
+    this.nom = k;
+    this.on = this.NOMS.includes(k);
+    if (this.on) this.trace(performance.now() / 1000);
+  },
+};

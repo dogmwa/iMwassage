@@ -85,7 +85,9 @@ impl Manifest {
             let data = match fs::read(inbox.join(b)) {
                 Ok(d) => d,
                 Err(_) => {
-                    let (Some((at, n)), Some(f)) = (old.get(b), current_file.as_mut()) else { bail!("block missing") };
+                    let (Some((at, n)), Some(f)) = (old.get(b), current_file.as_mut()) else {
+                        bail!("block missing")
+                    };
                     use std::io::{Seek, SeekFrom};
                     f.seek(SeekFrom::Start(*at))?;
                     let mut d = vec![0; *n];
@@ -111,7 +113,10 @@ impl Manifest {
 mod tests {
     use super::*;
     fn cut(data: &[u8]) -> Manifest {
-        Manifest { size: data.len() as u64, blocks: data.chunks(BLOCK).map(|b| hex(&Sha256::digest(b))).collect() }
+        Manifest {
+            size: data.len() as u64,
+            blocks: data.chunks(BLOCK).map(|b| hex(&Sha256::digest(b))).collect(),
+        }
     }
     #[test]
     fn only_changed_blocks_travel() {
@@ -138,7 +143,15 @@ mod tests {
     }
     #[test]
     fn names_cannot_leave_the_folder() {
-        assert!(!is_guid("../x") && !is_guid("a/b") && !is_guid("") && !is_guid("..") && !is_guid(".a") && is_guid("at_0_3F2504E0-4F89") && is_guid("at_1-sticker.png_3F25"));
+        assert!(
+            !is_guid("../x")
+                && !is_guid("a/b")
+                && !is_guid("")
+                && !is_guid("..")
+                && !is_guid(".a")
+                && is_guid("at_0_3F2504E0-4F89")
+                && is_guid("at_1-sticker.png_3F25")
+        );
         assert!(!is_hash("zz"));
     }
 }

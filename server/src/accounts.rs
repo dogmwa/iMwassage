@@ -34,7 +34,14 @@ pub struct User {
 
 const USER: &str = "SELECT id,name,email,password,admin,lang FROM users";
 fn user(r: &Row) -> imessage_database::rusqlite::Result<User> {
-    Ok(User { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, password: r.get(3)?, admin: r.get(4)?, lang: r.get(5)? })
+    Ok(User {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        email: r.get(2)?,
+        password: r.get(3)?,
+        admin: r.get(4)?,
+        lang: r.get(5)?,
+    })
 }
 
 pub fn folder(dir: &Path, user: i64) -> PathBuf {
@@ -65,7 +72,11 @@ pub fn by_id(db: &Connection, id: i64) -> Result<Option<User>> {
 pub fn find(db: &Connection, who: &str) -> Result<Option<User>> {
     let who = who.trim();
     if who.is_empty() {
-        return if count(db)? == 1 { Ok(db.query_row(USER, [], user).optional()?) } else { Ok(None) };
+        return if count(db)? == 1 {
+            Ok(db.query_row(USER, [], user).optional()?)
+        } else {
+            Ok(None)
+        };
     }
     Ok(db.query_row(&format!("{USER} WHERE name=?1 OR email=?1"), [who], user).optional()?)
 }
@@ -75,12 +86,19 @@ pub fn good_name(name: &str) -> bool {
 }
 
 pub fn taken(db: &Connection, name: &str, email: Option<&str>, except: i64) -> Result<bool> {
-    Ok(db.query_row("SELECT count(*) FROM users WHERE id<>?3 AND (name=?1 OR email=?2)", params![name, email, except], |r| r.get::<_, i64>(0))? > 0)
+    Ok(db.query_row(
+        "SELECT count(*) FROM users WHERE id<>?3 AND (name=?1 OR email=?2)",
+        params![name, email, except],
+        |r| r.get::<_, i64>(0),
+    )? > 0)
 }
 
 pub fn add(db: &Connection, name: &str, email: Option<&str>, password: &str, lang: &str, now: i64) -> Result<i64> {
     let admin = count(db)? == 0;
-    db.execute("INSERT INTO users(name,email,password,admin,lang,created) VALUES(?1,?2,?3,?4,?5,?6)", params![name, email, auth::hash(password)?, admin, lang, now])?;
+    db.execute(
+        "INSERT INTO users(name,email,password,admin,lang,created) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![name, email, auth::hash(password)?, admin, lang, now],
+    )?;
     Ok(db.last_insert_rowid())
 }
 
@@ -106,12 +124,23 @@ pub fn who(db: &Connection, table: &str, token: &str, now: i64) -> Result<Option
     }
     let device = if table == "devices" { hash[..16].to_string() } else { String::new() };
     let sql = format!("SELECT u.id, u.admin FROM {table} t JOIN users u ON u.id=t.user WHERE t.hash=?1");
-    Ok(db.query_row(&sql, [hash], |r| Ok(Me { user: r.get(0)?, admin: r.get(1)?, device })).optional()?)
+    Ok(db
+        .query_row(&sql, [hash], |r| {
+            Ok(Me {
+                user: r.get(0)?,
+                admin: r.get(1)?,
+                device,
+            })
+        })
+        .optional()?)
 }
 
 /// A Mac has sent its messages: it is not silent any more.
 pub fn sent(db: &Connection, me: &Me, now: i64) -> Result<()> {
-    db.execute("UPDATE devices SET sent=?3, warned=0 WHERE user=?1 AND substr(hash,1,16)=?2", params![me.user, me.device, now])?;
+    db.execute(
+        "UPDATE devices SET sent=?3, warned=0 WHERE user=?1 AND substr(hash,1,16)=?2",
+        params![me.user, me.device, now],
+    )?;
     Ok(())
 }
 
@@ -140,7 +169,10 @@ pub fn ticket(db: &Connection, secret: &str, user: Option<i64>, email: Option<&s
     if user.is_some() {
         db.execute("DELETE FROM tickets WHERE user=?1", [user])?;
     }
-    db.execute("INSERT OR REPLACE INTO tickets VALUES(?1,?2,?3,?4)", params![auth::digest(secret), user, email, until])?;
+    db.execute(
+        "INSERT OR REPLACE INTO tickets VALUES(?1,?2,?3,?4)",
+        params![auth::digest(secret), user, email, until],
+    )?;
     Ok(())
 }
 
@@ -148,11 +180,18 @@ pub fn read_ticket(db: &Connection, secret: &str, now: i64) -> Result<Option<(Op
     db.execute("DELETE FROM tickets WHERE until < ?1", [now])?;
     // typed codes are short and upper case, links are long and lower case
     let secret = if secret.len() == 64 { secret.to_string() } else { auth::clean_code(secret) };
-    Ok(db.query_row("SELECT user,email FROM tickets WHERE hash=?1", [auth::digest(&secret)], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    Ok(db
+        .query_row("SELECT user,email FROM tickets WHERE hash=?1", [auth::digest(&secret)], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?)
 }
 
 pub fn use_ticket(db: &Connection, secret: &str) -> Result<()> {
-    db.execute("DELETE FROM tickets WHERE hash IN (?1,?2)", params![auth::digest(secret), auth::digest(&auth::clean_code(secret))])?;
+    db.execute(
+        "DELETE FROM tickets WHERE hash IN (?1,?2)",
+        params![auth::digest(secret), auth::digest(&auth::clean_code(secret))],
+    )?;
     Ok(())
 }
 
@@ -175,13 +214,18 @@ pub fn migrate(dir: &Path, db: &mut Connection, now: i64) -> Result<()> {
         .prepare("SELECT hash,name,created,seen FROM devices ORDER BY seen")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<std::result::Result<_, _>>()?;
-    let sessions: Vec<(String, i64, i64)> =
-        archive.prepare("SELECT hash,created,seen FROM sessions")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+    let sessions: Vec<(String, i64, i64)> = archive
+        .prepare("SELECT hash,created,seen FROM sessions")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
 
     let tx = db.transaction()?;
     tx.execute("INSERT OR IGNORE INTO users VALUES(1,'admin',NULL,?1,1,'fr',?2)", params![password, now])?;
     for (h, n, c, s) in &devices {
-        tx.execute("INSERT OR IGNORE INTO devices(hash,user,name,created,seen,sent) VALUES(?1,1,?2,?3,?4,?4)", params![h, n, c, s])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO devices(hash,user,name,created,seen,sent) VALUES(?1,1,?2,?3,?4,?4)",
+            params![h, n, c, s],
+        )?;
     }
     for (h, c, s) in sessions {
         tx.execute("INSERT OR IGNORE INTO sessions VALUES(?1,1,?2,?3)", params![h, c, s])?;
@@ -192,7 +236,10 @@ pub fn migrate(dir: &Path, db: &mut Connection, now: i64) -> Result<()> {
     std::fs::create_dir_all(&home)?;
     if let Some((hash, ..)) = devices.last() {
         let tx = archive.transaction()?;
-        tx.execute("INSERT OR IGNORE INTO present SELECT ?1, guid FROM messages WHERE deleted IS NULL", [&hash[..16]])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO present SELECT ?1, guid FROM messages WHERE deleted IS NULL",
+            [&hash[..16]],
+        )?;
         tx.commit()?;
         let _ = std::fs::rename(dir.join("chat.db"), home.join(format!("chat-{}.db", &hash[..16])));
     }
@@ -231,7 +278,13 @@ mod tests {
         ticket(&db, &link, None, Some("x@example.com"), 100).unwrap();
         ticket(&db, &code, Some(a), None, 100).unwrap();
         assert_eq!(read_ticket(&db, &link, 50).unwrap().unwrap().1.unwrap(), "x@example.com");
-        assert_eq!(read_ticket(&db, &format!("{}-{}", &code[..4].to_lowercase(), &code[4..]), 50).unwrap().unwrap().0, Some(a));
+        assert_eq!(
+            read_ticket(&db, &format!("{}-{}", &code[..4].to_lowercase(), &code[4..]), 50)
+                .unwrap()
+                .unwrap()
+                .0,
+            Some(a)
+        );
         use_ticket(&db, &link).unwrap();
         assert!(read_ticket(&db, &link, 50).unwrap().is_none());
         assert!(read_ticket(&db, &code, 101).unwrap().is_none());
@@ -240,7 +293,10 @@ mod tests {
     #[test]
     fn removing_someone_closes_their_doors() {
         let db = open(Path::new(":memory:")).unwrap();
-        let (a, b) = (add(&db, "a", None, "xxxxxxxx", "fr", 1).unwrap(), add(&db, "b", None, "xxxxxxxx", "fr", 1).unwrap());
+        let (a, b) = (
+            add(&db, "a", None, "xxxxxxxx", "fr", 1).unwrap(),
+            add(&db, "b", None, "xxxxxxxx", "fr", 1).unwrap(),
+        );
         let (sa, sb) = (open_session(&db, a, 5).unwrap(), open_session(&db, b, 5).unwrap());
         assert_eq!(who(&db, "sessions", &sb, 6).unwrap().unwrap().user, b);
         db.execute("DELETE FROM users WHERE id=?1", [b]).unwrap();
@@ -254,8 +310,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("imwassage-silence-{}.db", std::process::id()));
         // as version 0.2 left it
         let old = Connection::open(&path).unwrap();
-        old.execute_batch(&SCHEMA.replace(",\n  sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0", "")).unwrap();
-        let (a, b) = (add(&old, "a", Some("a@example.com"), "xxxxxxxx", "fr", 1).unwrap(), add(&old, "b", None, "xxxxxxxx", "en", 1).unwrap());
+        old.execute_batch(&SCHEMA.replace(",\n  sent INTEGER NOT NULL DEFAULT 0, warned INTEGER NOT NULL DEFAULT 0", ""))
+            .unwrap();
+        let (a, b) = (
+            add(&old, "a", Some("a@example.com"), "xxxxxxxx", "fr", 1).unwrap(),
+            add(&old, "b", None, "xxxxxxxx", "en", 1).unwrap(),
+        );
         for (h, u) in [("a".repeat(64), a), ("b".repeat(64), b)] {
             old.execute("INSERT INTO devices VALUES(?1,?2,'Mac',1,1000)", params![h, u]).unwrap();
         }
@@ -267,7 +327,16 @@ mod tests {
         assert_eq!((s.len(), s[0].days, s[0].email.as_str()), (1, 3, "a@example.com"));
         warned(&db, &s[0].hash).unwrap();
         assert!(silent(&db, 9 * SILENCE).unwrap().is_empty());
-        sent(&db, &Me { user: a, admin: true, device: "a".repeat(16) }, 9 * SILENCE).unwrap();
+        sent(
+            &db,
+            &Me {
+                user: a,
+                admin: true,
+                device: "a".repeat(16),
+            },
+            9 * SILENCE,
+        )
+        .unwrap();
         assert!(silent(&db, 9 * SILENCE + 5).unwrap().is_empty());
         assert_eq!(silent(&db, 10 * SILENCE).unwrap().len(), 1);
         drop(db);
@@ -279,7 +348,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("imwassage-move-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("files/aa")).unwrap();
         let old = store::open(&dir.join("archive.db")).unwrap();
-        old.execute_batch("CREATE TABLE sessions(hash,created,seen); CREATE TABLE devices(hash,name,created,seen);").unwrap();
+        old.execute_batch("CREATE TABLE sessions(hash,created,seen); CREATE TABLE devices(hash,name,created,seen);")
+            .unwrap();
         store::set(&old, "password", &auth::hash("correct horse").unwrap()).unwrap();
         let mac = auth::token();
         old.execute("INSERT INTO devices VALUES(?1,'Mac',1,2)", [auth::digest(&mac)]).unwrap();
@@ -293,7 +363,10 @@ mod tests {
         assert!(me.admin && auth::check_password(&find(&db, "").unwrap().unwrap().password, "correct horse"));
         let home = folder(&dir, me.user);
         assert!(home.join("files/aa").exists() && home.join(format!("chat-{}.db", me.device)).exists() && !dir.join("archive.db").exists());
-        let n: i64 = store::open(&home.join("archive.db")).unwrap().query_row("SELECT count(*) FROM present WHERE device=?1", [me.device], |r| r.get(0)).unwrap();
+        let n: i64 = store::open(&home.join("archive.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM present WHERE device=?1", [me.device], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }

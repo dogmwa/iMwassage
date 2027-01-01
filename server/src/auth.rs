@@ -37,7 +37,10 @@ pub fn hash(password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
     OsRng.try_fill_bytes(&mut salt)?;
     let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow!("{e}"))?;
-    Ok(Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?.to_string())
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow!("{e}"))?
+        .to_string())
 }
 
 pub fn check_password(hash: &str, password: &str) -> bool {

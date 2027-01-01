@@ -109,9 +109,7 @@ fn parts(db: &Connection, m: &Message, files: &[String]) -> Vec<Json> {
             (CustomBalloon::DigitalTouch, _) => return vec![json!({"k": "app", "name": "digital-touch"})],
             (_, Some(p)) => {
                 let app = AppMessage::from_map(&p).ok();
-                let first = |a: &AppMessage| {
-                    a.ldtext.or(a.caption).or(a.title).or(a.subcaption).map(String::from)
-                };
+                let first = |a: &AppMessage| a.ldtext.or(a.caption).or(a.title).or(a.subcaption).map(String::from);
                 return vec![json!({
                     "k": "app",
                     "name": app.as_ref().and_then(|a| a.app_name),
@@ -216,8 +214,7 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
         }
     }
     let mut chats: HashMap<i32, i64> = HashMap::new();
-    let mut stmt =
-        src.prepare("SELECT ROWID, guid, chat_identifier, style, service_name, display_name, properties FROM chat")?;
+    let mut stmt = src.prepare("SELECT ROWID, guid, chat_identifier, style, service_name, display_name, properties FROM chat")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (rowid, guid): (i32, String) = (r.get(0)?, r.get(1)?);
@@ -372,7 +369,9 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
     } else {
         for guid in &missing {
             report.deleted += tx
-                .prepare_cached("UPDATE messages SET deleted=?2 WHERE guid=?1 AND deleted IS NULL AND NOT EXISTS (SELECT 1 FROM present WHERE present.guid=?1)")?
+                .prepare_cached(
+                    "UPDATE messages SET deleted=?2 WHERE guid=?1 AND deleted IS NULL AND NOT EXISTS (SELECT 1 FROM present WHERE present.guid=?1)",
+                )?
                 .execute(params![guid, now])?;
         }
     }
@@ -430,7 +429,17 @@ mod tests {
         assert_eq!(m[4]["parts"][0]["file"]["mime"], "audio/x-caf");
         assert_eq!((&m[5]["reply"]["text"], &m[6]["effect"]), (&json!("Vers 19 h"), &json!("confetti")));
         assert_eq!(list[2]["name"], "Raclette 🧀");
-        let media = view::messages(&db, &book, list[1]["id"].as_i64().unwrap(), &Page { media: true, ..Page::default() }).unwrap().unwrap();
+        let media = view::messages(
+            &db,
+            &book,
+            list[1]["id"].as_i64().unwrap(),
+            &Page {
+                media: true,
+                ..Page::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(media["messages"].as_array().unwrap().len(), 2);
         assert_eq!(view::search(&db, &book, "19 h").unwrap().as_object().unwrap().len(), 2);
         assert!(view::search(&db, &book, "%").unwrap().as_object().unwrap().is_empty());
@@ -441,10 +450,15 @@ mod tests {
     fn deleted_messages_stay() {
         let (path, mut db) = (invented("deleted"), store::open(Path::new(":memory:")).unwrap());
         run(&path, &mut db, "mac", 1).unwrap();
-        Connection::open(&path).unwrap().execute_batch("DELETE FROM message WHERE guid='M-8'; DELETE FROM chat_message_join WHERE message_id=8;").unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("DELETE FROM message WHERE guid='M-8'; DELETE FROM chat_message_join WHERE message_id=8;")
+            .unwrap();
         assert_eq!(run(&path, &mut db, "mac", 7).unwrap().deleted, 1);
         assert_eq!(run(&path, &mut db, "mac", 9).unwrap().deleted, 0);
-        let (text, when): (String, i64) = db.query_row("SELECT text, deleted FROM messages WHERE guid='M-8'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let (text, when): (String, i64) = db
+            .query_row("SELECT text, deleted FROM messages WHERE guid='M-8'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
         assert_eq!((text.as_str(), when), ("Parfait", 7));
         std::fs::remove_file(path).unwrap();
     }

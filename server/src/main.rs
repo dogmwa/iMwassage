@@ -136,13 +136,20 @@ impl App {
 }
 
 fn cookie(headers: &HeaderMap) -> Option<&str> {
-    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|c| c.trim().strip_prefix("imwassage="))
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix("imwassage="))
 }
 
 // --- doors: one for browsers, one for Macs
 
 async fn browser(State(app): Shared, mut req: Request, next: Next) -> Reply<Response> {
-    let Some(token) = cookie(req.headers()).map(String::from) else { return no(StatusCode::UNAUTHORIZED, "sign-in") };
+    let Some(token) = cookie(req.headers()).map(String::from) else {
+        return no(StatusCode::UNAUTHORIZED, "sign-in");
+    };
     let Some(me) = app.with(move |db| accounts::who(db, "sessions", &token, now())).await? else {
         return no(StatusCode::UNAUTHORIZED, "sign-in");
     };
@@ -151,7 +158,10 @@ async fn browser(State(app): Shared, mut req: Request, next: Next) -> Reply<Resp
 }
 
 async fn mac(State(app): Shared, mut req: Request, next: Next) -> Reply<Response> {
-    let token = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(String::from));
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(String::from));
     let Some(token) = token else { return no(StatusCode::UNAUTHORIZED, "pair") };
     let Some(me) = app.with(move |db| accounts::who(db, "devices", &token, now())).await? else {
         return no(StatusCode::UNAUTHORIZED, "pair");
@@ -161,7 +171,11 @@ async fn mac(State(app): Shared, mut req: Request, next: Next) -> Reply<Response
 }
 
 async fn admin(Extension(me): Extension<Me>, req: Request, next: Next) -> Reply<Response> {
-    if me.admin { Ok(next.run(req).await) } else { no(StatusCode::FORBIDDEN, "admin") }
+    if me.admin {
+        Ok(next.run(req).await)
+    } else {
+        no(StatusCode::FORBIDDEN, "admin")
+    }
 }
 
 /// A page from another site must not be able to act here, and the page itself loads nothing from elsewhere.
@@ -173,7 +187,10 @@ async fn armour(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     for (k, v) in [
-        ("content-security-policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"),
+        (
+            "content-security-policy",
+            "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-robots-tag", "noindex"),
@@ -187,7 +204,10 @@ async fn armour(req: Request, next: Next) -> Response {
 /// Version of the Mac app that goes with this server. An older app then says that it can be updated.
 fn mac_version() -> &'static str {
     let plist = include_str!("../../mac/Info.plist");
-    plist.split_once("CFBundleShortVersionString</key><string>").and_then(|(_, r)| r.split_once('<')).map_or("", |(v, _)| v)
+    plist
+        .split_once("CFBundleShortVersionString</key><string>")
+        .and_then(|(_, r)| r.split_once('<'))
+        .map_or("", |(v, _)| v)
 }
 
 /// The Mac app, when its disk image was put in the data folder. Otherwise, where the project keeps it.
@@ -197,8 +217,12 @@ async fn mac_app(State(app): Shared, req: Request) -> Reply<Response> {
         return Ok(axum::response::Redirect::temporary(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest")).into_response());
     }
     let mut res = tower_http::services::ServeFile::new(path).oneshot(req).await?.map(Body::new);
-    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-apple-diskimage"));
-    res.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"iMwassage-{}.dmg\"", mac_version()))?);
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-apple-diskimage"));
+    res.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"iMwassage-{}.dmg\"", mac_version()))?,
+    );
     Ok(res.into_response())
 }
 
@@ -206,7 +230,11 @@ async fn mac_app(State(app): Shared, req: Request) -> Reply<Response> {
 
 fn signed_in(token: &str, headers: &HeaderMap) -> Response {
     let secure = headers.get("x-forwarded-proto").is_some_and(|v| v == "https");
-    let c = format!("imwassage={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", auth::SESSION_SECONDS, if secure { "; Secure" } else { "" });
+    let c = format!(
+        "imwassage={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        auth::SESSION_SECONDS,
+        if secure { "; Secure" } else { "" }
+    );
     ([(header::SET_COOKIE, c)], Json(json!({"ok": true}))).into_response()
 }
 
@@ -222,7 +250,9 @@ async fn hello(State(app): Shared, headers: HeaderMap) -> Reply {
             Ok((accounts::count(db)?, signed, store::get(db, "mail")?.is_some()))
         })
         .await?;
-    Ok(Json(json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail, "mac": mac_version()})))
+    Ok(Json(
+        json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail, "mac": mac_version()}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -301,7 +331,9 @@ async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Re
     let mail = email(&j.email)?;
     let done = app
         .with(move |db| {
-            let Some((user, _)) = accounts::read_ticket(db, &j.ticket, now())? else { return Ok(Err("ticket")) };
+            let Some((user, _)) = accounts::read_ticket(db, &j.ticket, now())? else {
+                return Ok(Err("ticket"));
+            };
             let tx = db.transaction()?;
             let id = match user {
                 Some(id) => {
@@ -315,7 +347,14 @@ async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Re
                     if accounts::taken(&tx, j.name.trim(), mail.as_deref(), 0)? {
                         return Ok(Err("taken"));
                     }
-                    accounts::add(&tx, j.name.trim(), mail.as_deref(), &j.password, if j.lang == "fr" { "fr" } else { "en" }, now())?
+                    accounts::add(
+                        &tx,
+                        j.name.trim(),
+                        mail.as_deref(),
+                        &j.password,
+                        if j.lang == "fr" { "fr" } else { "en" },
+                        now(),
+                    )?
                 }
             };
             accounts::use_ticket(&tx, &j.ticket)?;
@@ -340,12 +379,16 @@ async fn forgot(State(app): Shared, Json(l): Json<HashMap<String, String>>) -> R
     }
     app.failures.lock().unwrap().insert(key.to_lowercase(), (1, now()));
     app.failed("\r", true);
-    let Some(mail) = app.mail().await? else { return no(StatusCode::BAD_REQUEST, "mail") };
+    let Some(mail) = app.mail().await? else {
+        return no(StatusCode::BAD_REQUEST, "mail");
+    };
     let secret = auth::token();
     let link = format!("{}/#ticket={secret}", mail.url);
     let found = app
         .with(move |db| {
-            let Some(u) = accounts::find(db, &who)?.filter(|u| u.email.is_some()) else { return Ok(None) };
+            let Some(u) = accounts::find(db, &who)?.filter(|u| u.email.is_some()) else {
+                return Ok(None);
+            };
             accounts::ticket(db, &secret, Some(u.id), None, now() + 3600)?;
             Ok(Some((u.email, u.lang)))
         })
@@ -370,7 +413,8 @@ struct Account {
 /// The language follows alone; anything else asks for the current password.
 async fn account(State(app): Shared, Extension(me): Extension<Me>, headers: HeaderMap, Json(a): Json<Account>) -> Reply {
     if let Some(lang) = a.lang.filter(|l| ["fr", "en"].contains(&l.as_str())) {
-        app.with(move |db| Ok(db.execute("UPDATE users SET lang=?2 WHERE id=?1", params![me.user, lang])?)).await?;
+        app.with(move |db| Ok(db.execute("UPDATE users SET lang=?2 WHERE id=?1", params![me.user, lang])?))
+            .await?;
     }
     if a.name.is_none() && a.email.is_none() && a.password.is_none() {
         return Ok(Json(json!({"ok": true})));
@@ -405,7 +449,11 @@ async fn account(State(app): Shared, Extension(me): Extension<Me>, headers: Head
         })
         .await?;
     app.failed(&key, why == "password");
-    if why.is_empty() { Ok(Json(json!({"ok": true}))) } else { no(StatusCode::FORBIDDEN, why) }
+    if why.is_empty() {
+        Ok(Json(json!({"ok": true})))
+    } else {
+        no(StatusCode::FORBIDDEN, why)
+    }
 }
 
 // --- for the administrator: people and mail. Never their messages.
@@ -455,7 +503,11 @@ async fn reset(State(app): Shared, Param(id): Param<i64>) -> Reply {
             Ok(known)
         })
         .await?;
-    if known { Ok(Json(json!({"link": link}))) } else { no(StatusCode::NOT_FOUND, "account") }
+    if known {
+        Ok(Json(json!({"link": link})))
+    } else {
+        no(StatusCode::NOT_FOUND, "account")
+    }
 }
 
 /// Removes the account with everything it had sent.
@@ -491,15 +543,24 @@ async fn mail_set(State(app): Shared, Extension(me): Extension<Me>, Json(v): Jso
         app.with(|db| Ok(db.execute("DELETE FROM meta WHERE key='mail'", [])?)).await?;
         return Ok(Json(json!({"ok": true})));
     }
-    let Ok(mut m) = serde_json::from_value::<mail::Settings>(v) else { return no(StatusCode::BAD_REQUEST, "fields") };
+    let Ok(mut m) = serde_json::from_value::<mail::Settings>(v) else {
+        return no(StatusCode::BAD_REQUEST, "fields");
+    };
     if let Err(e) = m.check() {
         return Err(Fail(StatusCode::BAD_REQUEST, format!("fields: {e}")));
     }
     if m.password.is_empty() && !m.user.is_empty() {
         // never send a known password to another server
-        m.password = app.mail().await?.filter(|o| o.host == m.host && o.user == m.user).map(|o| o.password).unwrap_or_default();
+        m.password = app
+            .mail()
+            .await?
+            .filter(|o| o.host == m.host && o.user == m.user)
+            .map(|o| o.password)
+            .unwrap_or_default();
     }
-    let Some(u) = app.with(move |db| accounts::by_id(db, me.user)).await? else { return no(StatusCode::UNAUTHORIZED, "sign-in") };
+    let Some(u) = app.with(move |db| accounts::by_id(db, me.user)).await? else {
+        return no(StatusCode::UNAUTHORIZED, "sign-in");
+    };
     let Some(to) = u.email else { return no(StatusCode::BAD_REQUEST, "no-email") };
     if let Err(e) = m.send(&to, &u.lang, &mail::Letter::Test).await {
         return Err(Fail(StatusCode::BAD_REQUEST, format!("smtp: {e:#}")));
@@ -529,14 +590,19 @@ async fn status(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
                     Ok(json!({"id": &hash[..16], "name": r.get::<_, String>(1)?, "created": r.get::<_, i64>(2)?, "seen": r.get::<_, i64>(3)?}))
                 })?
                 .collect::<Result<_, _>>()?;
-            Ok((accounts::by_id(db, id)?.map(|u| json!({"name": u.name, "email": u.email, "admin": u.admin})), devices))
+            Ok((
+                accounts::by_id(db, id)?.map(|u| json!({"name": u.name, "email": u.email, "admin": u.admin})),
+                devices,
+            ))
         })
         .await?;
     Ok(Json(
         app.mine(&me, move |db| {
             let n = |k: &str| anyhow::Ok(store::get(db, k)?.and_then(|v| v.parse::<i64>().ok()));
-            Ok(json!({"change": n("version")?.unwrap_or(0), "imported": n("imported")?, "me": who, "devices": devices,
-                "photos": store::get(db, "photos")?.as_deref() != Some("0"), "videos": store::get(db, "videos")?.as_deref() != Some("0")}))
+            Ok(
+                json!({"change": n("version")?.unwrap_or(0), "imported": n("imported")?, "me": who, "devices": devices,
+                "photos": store::get(db, "photos")?.as_deref() != Some("0"), "videos": store::get(db, "videos")?.as_deref() != Some("0")}),
+            )
         })
         .await?,
     ))
@@ -603,7 +669,10 @@ async fn look_photo(State(app): Shared, Extension(me): Extension<Me>, Param(id):
     tokio::fs::create_dir_all(path.parent().context("folder")?).await?;
     tokio::fs::write(path, &body).await?;
     app.mine(&me, move |db| {
-        db.execute("INSERT OR REPLACE INTO files(guid,mime,size,sticker,have) VALUES(?1,?2,?3,0,1)", params![guid, mime, body.len() as i64])?;
+        db.execute(
+            "INSERT OR REPLACE INTO files(guid,mime,size,sticker,have) VALUES(?1,?2,?3,0,1)",
+            params![guid, mime, body.len() as i64],
+        )?;
         Ok(db.execute("INSERT OR REPLACE INTO looks VALUES(?1,'photo')", [id])?)
     })
     .await?;
@@ -611,7 +680,11 @@ async fn look_photo(State(app): Shared, Extension(me): Extension<Me>, Param(id):
 }
 
 async fn portrait(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<String>) -> Reply<Response> {
-    let photo: Option<Vec<u8>> = app.mine(&me, move |db| Ok(db.query_row("SELECT photo FROM contacts WHERE id=?1", [id], |r| r.get(0)).unwrap_or(None))).await?;
+    let photo: Option<Vec<u8>> = app
+        .mine(&me, move |db| {
+            Ok(db.query_row("SELECT photo FROM contacts WHERE id=?1", [id], |r| r.get(0)).unwrap_or(None))
+        })
+        .await?;
     match photo {
         Some(p) => Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], p).into_response()),
         None => no(StatusCode::NOT_FOUND, "photo"),
@@ -622,9 +695,25 @@ async fn portrait(State(app): Shared, Extension(me): Extension<Me>, Param(id): P
 fn shown(mime: &str) -> bool {
     matches!(
         mime,
-        "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/heic" | "image/heif" | "image/avif" | "image/tiff"
-            | "video/quicktime" | "video/mp4" | "video/3gpp" | "video/x-m4v"
-            | "audio/mp4" | "audio/x-m4a" | "audio/mpeg" | "audio/x-caf" | "audio/amr" | "audio/x-wav" | "audio/wav"
+        "image/jpeg"
+            | "image/png"
+            | "image/gif"
+            | "image/webp"
+            | "image/heic"
+            | "image/heif"
+            | "image/avif"
+            | "image/tiff"
+            | "video/quicktime"
+            | "video/mp4"
+            | "video/3gpp"
+            | "video/x-m4v"
+            | "audio/mp4"
+            | "audio/x-m4a"
+            | "audio/mpeg"
+            | "audio/x-caf"
+            | "audio/amr"
+            | "audio/x-wav"
+            | "audio/wav"
     )
 }
 
@@ -634,9 +723,17 @@ async fn file(State(app): Shared, Extension(me): Extension<Me>, Param((guid, kin
     }
     let id = guid.clone();
     let row: Option<(Option<String>, Option<String>, Option<String>)> = app
-        .mine(&me, move |db| Ok(db.query_row("SELECT name,mime,preview FROM files WHERE guid=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()))
+        .mine(&me, move |db| {
+            Ok(db
+                .query_row("SELECT name,mime,preview FROM files WHERE guid=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .ok())
+        })
         .await?;
-    let Some((name, mime, preview)) = row else { return no(StatusCode::NOT_FOUND, "file") };
+    let Some((name, mime, preview)) = row else {
+        return no(StatusCode::NOT_FOUND, "file");
+    };
     let mime = if kind == "preview" { preview } else { mime }.unwrap_or_else(|| "application/octet-stream".into());
     let path = app.file(me.user, &guid, &kind);
     if !path.exists() {
@@ -645,10 +742,26 @@ async fn file(State(app): Shared, Extension(me): Extension<Me>, Param((guid, kin
     let mut res = tower_http::services::ServeFile::new(path).oneshot(req).await?.map(Body::new);
     let safe = shown(&mime);
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(if safe { &mime } else { "application/octet-stream" })?);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(if safe { &mime } else { "application/octet-stream" })?,
+    );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
-    let name: String = name.unwrap_or_default().bytes().map(|b| if b.is_ascii_alphanumeric() || b".-_".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("{}; filename*=UTF-8''{name}", if safe { "inline" } else { "attachment" }))?);
+    let name: String = name
+        .unwrap_or_default()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b".-_".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("{}; filename*=UTF-8''{name}", if safe { "inline" } else { "attachment" }))?,
+    );
     Ok(res.into_response())
 }
 
@@ -679,7 +792,10 @@ async fn pair(State(app): Shared, Json(p): Json<Pair>) -> Reply {
     let (hash, label) = (auth::digest(&token), name.clone());
     let owner = app
         .with(move |db| {
-            db.execute("INSERT INTO devices(hash,user,name,created,seen,sent) VALUES(?1,?2,?3,?4,?4,?4)", params![hash, user, label, now()])?;
+            db.execute(
+                "INSERT INTO devices(hash,user,name,created,seen,sent) VALUES(?1,?2,?3,?4,?4,?4)",
+                params![hash, user, label, now()],
+            )?;
             accounts::by_id(db, user)
         })
         .await?;
@@ -695,7 +811,11 @@ async fn unpair(State(app): Shared, Extension(me): Extension<Me>, Param(id): Par
         return no(StatusCode::BAD_REQUEST, "device");
     }
     let (user, device) = (me.user, id.clone());
-    if app.with(move |db| Ok(db.execute("DELETE FROM devices WHERE user=?1 AND substr(hash,1,16)=?2", params![user, device])?)).await? > 0 {
+    if app
+        .with(move |db| Ok(db.execute("DELETE FROM devices WHERE user=?1 AND substr(hash,1,16)=?2", params![user, device])?))
+        .await?
+        > 0
+    {
         let gone = Me { device: id.clone(), ..me };
         app.mine(&gone, move |db| Ok(db.execute("DELETE FROM present WHERE device=?1", [id])?)).await?;
         let _ = tokio::fs::remove_file(app.copy(&gone).0).await;
@@ -746,7 +866,13 @@ async fn commit(State(app): Shared, Extension(me): Extension<Me>, Json(m): Json<
             Ok(report)
         })
         .await?;
-    println!("import: {} messages, {} new, {} deleted{}", report.messages, report.added, report.deleted, if report.suspicious { ", too many missing: nothing marked" } else { "" });
+    println!(
+        "import: {} messages, {} new, {} deleted{}",
+        report.messages,
+        report.added,
+        report.deleted,
+        if report.suspicious { ", too many missing: nothing marked" } else { "" }
+    );
     Ok(Json(json!(report)))
 }
 
@@ -798,14 +924,28 @@ async fn receive(State(app): Shared, Extension(me): Extension<Me>, Param((guid, 
     }
     tokio::fs::rename(&part, &path).await?;
     let number = |k: &str| text(k).and_then(|v| v.parse::<f64>().ok());
-    let (w, h, seconds, bars) = (number("x-width"), number("x-height"), number("x-seconds"), text("x-bars").filter(|b| b.len() < 400));
+    let (w, h, seconds, bars) = (
+        number("x-width"),
+        number("x-height"),
+        number("x-seconds"),
+        text("x-bars").filter(|b| b.len() < 400),
+    );
     let mime = text("content-type").filter(|m| shown(m));
     app.mine(&me, move |db| {
         let n = db.execute(
             "UPDATE files SET width=coalesce(?2,width),height=coalesce(?3,height),seconds=coalesce(?4,seconds),bars=coalesce(?5,bars),
              preview=CASE WHEN ?6 THEN ?7 ELSE preview END, mime=CASE WHEN ?6 THEN mime ELSE coalesce(mime,?7) END,
              have=CASE WHEN ?6 THEN have ELSE 1 END, size=CASE WHEN ?6 THEN size ELSE ?8 END WHERE guid=?1",
-            params![guid, w.map(|v| v as i64), h.map(|v| v as i64), seconds, bars, kind == "preview", mime, size as i64],
+            params![
+                guid,
+                w.map(|v| v as i64),
+                h.map(|v| v as i64),
+                seconds,
+                bars,
+                kind == "preview",
+                mime,
+                size as i64
+            ],
         )?;
         if n == 1 && kind == "original" {
             store::bump(db)?;
@@ -831,11 +971,21 @@ async fn contacts(State(app): Shared, Extension(me): Extension<Me>, Json(people)
     let n = people.len();
     let (id, device) = (me.user, me.device.clone());
     // other Macs of this account keep theirs; those that were removed do not
-    let macs: Vec<String> = app.with(move |db| Ok(db.prepare("SELECT substr(hash,1,16) FROM devices WHERE user=?1")?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?)).await?;
+    let macs: Vec<String> = app
+        .with(move |db| {
+            Ok(db
+                .prepare("SELECT substr(hash,1,16) FROM devices WHERE user=?1")?
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await?;
     let others = macs.into_iter().filter(|m| *m != device).collect::<Vec<_>>();
     app.mine(&me, move |db| {
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM contacts WHERE device IS NULL OR device NOT IN (SELECT value FROM json_each(?1))", [serde_json::to_string(&others)?])?;
+        tx.execute(
+            "DELETE FROM contacts WHERE device IS NULL OR device NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&others)?],
+        )?;
         for p in &people {
             let photo = p.photo.as_deref().map(|b| b.trim_end_matches('=')).and_then(|b| {
                 let mut buf = vec![0; b.len()];
@@ -843,7 +993,15 @@ async fn contacts(State(app): Shared, Extension(me): Extension<Me>, Json(people)
             });
             tx.execute(
                 "INSERT OR REPLACE INTO contacts VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![&auth::digest(&format!("{device} {}", p.id))[..24], p.name, serde_json::to_string(&p.phones)?, serde_json::to_string(&p.emails)?, p.birthday, photo, device],
+                params![
+                    &auth::digest(&format!("{device} {}", p.id))[..24],
+                    p.name,
+                    serde_json::to_string(&p.phones)?,
+                    serde_json::to_string(&p.emails)?,
+                    p.birthday,
+                    photo,
+                    device
+                ],
             )?;
         }
         store::bump(&tx)?;
@@ -900,8 +1058,36 @@ async fn page(req: Request) -> Response {
     }
 }
 
+fn address() -> String {
+    std::env::var("IMWASSAGE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into())
+}
+
+/// Asks the server running here whether it answers. For containers, which have no other tool.
+fn health() -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let (wait, port) = (
+        std::time::Duration::from_secs(4),
+        address().rsplit(':').next().unwrap_or_default().parse::<u16>().context("port")?,
+    );
+    let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), wait)?;
+    s.set_read_timeout(Some(wait))?;
+    s.write_all(b"GET /api/hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    anyhow::ensure!(answer.starts_with("HTTP/1.1 200"), "no answer");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("version" | "--version" | "-V") => {
+            println!("iMwassage {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("health") => return health(),
+        _ => {}
+    }
     let dir = PathBuf::from(std::env::var("IMWASSAGE_DATA").unwrap_or_else(|_| "data".into()));
     std::fs::create_dir_all(&dir)?;
     let mut db = accounts::open(&dir.join("accounts.db"))?;
@@ -911,13 +1097,19 @@ async fn main() -> anyhow::Result<()> {
         // forgotten password: a code to choose a new one
         Some("reset") => {
             let who = std::env::args().nth(2).unwrap_or_default();
-            let Some(u) = accounts::find(&db, &who)? else { anyhow::bail!("which account? use: imwassage reset <name>") };
+            let Some(u) = accounts::find(&db, &who)? else {
+                anyhow::bail!("which account? use: imwassage reset <name>")
+            };
             let code = auth::code();
             accounts::ticket(&db, &code, Some(u.id), None, now() + 3600)?;
-            show(&code);
+            println!(
+                "open your page with this at the end of the address, within the hour: /#ticket={}-{}",
+                &code[..4],
+                &code[4..]
+            );
             return Ok(());
         }
-        Some(other) if other != "serve" => anyhow::bail!("unknown command {other}: use serve or reset"),
+        Some(other) if other != "serve" => anyhow::bail!("unknown command {other}: use serve, reset, health or version"),
         _ => {}
     }
     if accounts::count(&db)? == 0 {
@@ -981,7 +1173,7 @@ async fn main() -> anyhow::Result<()> {
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(app.clone());
     tokio::spawn(watch(app));
-    let address = std::env::var("IMWASSAGE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let address = address();
     println!("listening on {address}");
     axum::serve(tokio::net::TcpListener::bind(&address).await?, router)
         .with_graceful_shutdown(async {

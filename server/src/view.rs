@@ -64,7 +64,11 @@ impl Book {
                     members.push(m);
                 }
             }
-            let address = if ident.is_empty() { members.first().cloned().unwrap_or_default() } else { ident.clone() };
+            let address = if ident.is_empty() {
+                members.first().cloned().unwrap_or_default()
+            } else {
+                ident.clone()
+            };
             let key = if is_group {
                 format!("g:{ident}")
             } else {
@@ -131,7 +135,14 @@ pub struct Page {
 fn quote(db: &Connection, book: &Book, guid: &str) -> Result<Json> {
     let found = db
         .prepare_cached("SELECT me, sender, text, data FROM messages WHERE guid=?1")?
-        .query_row([guid], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+        .query_row([guid], |r| {
+            Ok((
+                r.get::<_, bool>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
         .optional()?;
     let Some((me, sender, text, data)) = found else { return Ok(Json::Null) };
     let data: Json = serde_json::from_str(&data)?;
@@ -149,9 +160,7 @@ pub fn conversations(db: &Connection, book: &Book) -> Result<Json> {
     let mut last: HashMap<i64, (i64, bool, String, String)> = HashMap::new();
     let mut unread: HashMap<i64, i64> = HashMap::new();
     let mut deleted: HashMap<i64, i64> = HashMap::new();
-    let mut stmt = db.prepare(
-        "SELECT chat, max(date), me, text, data FROM messages WHERE data NOT LIKE '%\"k\":\"note\"%' GROUP BY chat",
-    )?;
+    let mut stmt = db.prepare("SELECT chat, max(date), me, text, data FROM messages WHERE data NOT LIKE '%\"k\":\"note\"%' GROUP BY chat")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         last.insert(r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
@@ -162,14 +171,22 @@ pub fn conversations(db: &Connection, book: &Book) -> Result<Json> {
         unread.insert(r.get(0)?, r.get(1)?);
         deleted.insert(r.get(0)?, r.get(2)?);
     }
-    let looks: HashMap<i64, String> =
-        db.prepare("SELECT chat, background FROM looks")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let looks: HashMap<i64, String> = db
+        .prepare("SELECT chat, background FROM looks")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (id, t) in &book.threads {
-        let Some((date, me, text, data)) = t.chats.iter().filter_map(|c| last.get(c)).max_by_key(|l| l.0) else { continue };
+        let Some((date, me, text, data)) = t.chats.iter().filter_map(|c| last.get(c)).max_by_key(|l| l.0) else {
+            continue;
+        };
         let data: Json = serde_json::from_str(data)?;
         let person = if t.is_group { None } else { book.person(&t.address) };
-        let members: Vec<Json> = if t.is_group { t.members.iter().map(|m| book.who(m)).collect() } else { vec![] };
+        let members: Vec<Json> = if t.is_group {
+            t.members.iter().map(|m| book.who(m)).collect()
+        } else {
+            vec![]
+        };
         let name = match (&t.name, person) {
             (Some(n), _) if t.is_group => Some(n.clone()),
             (_, Some(c)) => Some(c.name.clone()),
@@ -222,12 +239,18 @@ pub fn messages(db: &Connection, book: &Book, thread: i64, page: &Page) -> Resul
     let limit = match page.from {
         Some(from) => {
             let args = params_from_iter(t.chats.iter().copied().chain([from]));
-            let n: i64 = db.query_row(&format!("SELECT count(*) FROM messages WHERE chat IN ({chats}) AND date >= ?"), args, |r| r.get(0))?;
+            let n: i64 = db.query_row(&format!("SELECT count(*) FROM messages WHERE chat IN ({chats}) AND date >= ?"), args, |r| {
+                r.get(0)
+            })?;
             (n + 20).min(3000)
         }
         None => page.limit.unwrap_or(80).clamp(1, if page.media { 5000 } else { 500 }),
     };
-    let only = if page.media { "AND (data LIKE '%\"k\":\"file\"%' OR data LIKE '%\"k\":\"link\"%')" } else { "" };
+    let only = if page.media {
+        "AND (data LIKE '%\"k\":\"file\"%' OR data LIKE '%\"k\":\"link\"%')"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT guid,date,me,sender,service,read_at,data,deleted FROM messages WHERE chat IN ({chats}) AND date < ? {only} ORDER BY date DESC, rowid DESC LIMIT ?"
     );
@@ -275,8 +298,9 @@ pub fn messages(db: &Connection, book: &Book, thread: i64, page: &Page) -> Resul
 pub fn search(db: &Connection, book: &Book, words: &str) -> Result<Json> {
     let like = format!("%{}%", words.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let mut stmt = db.prepare("SELECT chat, max(date), text FROM messages WHERE text LIKE ?1 ESCAPE '\\' GROUP BY chat")?;
-    let hits: HashMap<i64, (i64, String)> =
-        stmt.query_map(params![like], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
+    let hits: HashMap<i64, (i64, String)> = stmt
+        .query_map(params![like], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<Result<_, _>>()?;
     let mut out = serde_json::Map::new();
     for (id, t) in &book.threads {
         if let Some((date, text)) = t.chats.iter().filter_map(|c| hits.get(c)).max_by_key(|h| h.0) {
