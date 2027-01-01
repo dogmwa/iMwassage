@@ -83,36 +83,34 @@ const quand = (d, fil) => {
 const resume = (m) => m.t || m.note || m.attend || (m.video ? T.video : m.photo ? T.photo : m.voix ? T.vocal : m.lien ? m.lien.t : ""),
   vif = Serveur.vif;
 const visibles = (c) => (G.garder ? c.m : c.m.filter((m) => !m.del));
+// one line of the list; x is the message it sums up
+const rang = (c, x = visibles(c).at(-1) || c.m.at(-1)) =>
+  `<button class="conv ${c == cur ? "on" : ""} ${c.nl ? "nl" : ""}" data-c="${c.id}">${av(c)}<span class="tx"><span class="l"><b>${ech(c.n)}</b><time>${quand(x.d)}${CHEVRON}</time></span><p>${ech(resume(x))}</p></span></button>`;
 function liste() {
   const f = $("#cherche").value.trim().toLowerCase(),
-    haut = tel && !f && tri == "tous" ? C.filter((c) => c.epingle) : [];
-  $("#liste").innerHTML =
-    (haut.length
-      ? `<div id="epingles">${haut.map((c) => `<button data-c="${c.id}" class="${c.nl ? "nl" : ""}">${av(c)}<span>${ech(c.n.split(" ")[0])}</span></button>`).join("")}</div>`
-      : "") +
-    (C.filter(
-      (c) =>
-        !haut.includes(c) &&
-        (tri == "tous" || (tri == "nonlus" ? c.nl : vif ? c.sup : c.m.some((m) => m.del))) &&
-        (!f || c.n.toLowerCase().includes(f) || (vif ? Serveur.trouve?.[c.id] : visibles(c).some((m) => m.t?.toLowerCase().includes(f)))),
-    )
-      .map((c) => {
-        const L = visibles(c),
-          d = L.at(-1) || c.m.at(-1),
-          h = f && vif && Serveur.trouve?.[c.id],
-          x = h
-            ? { t: h.text, d: new Date(h.date) }
-            : (f && L.findLast((m) => m.t?.toLowerCase().includes(f))) || (tri == "supprimes" ? c.m.findLast((m) => m.del) || d : d);
-        return `<button class="conv ${c == cur ? "on" : ""} ${c.nl ? "nl" : ""}" data-c="${c.id}">${av(c)}<span class="tx"><span class="l"><b>${ech(c.n)}</b><time>${quand(x.d)}${CHEVRON}</time></span><p>${ech(resume(x))}</p></span></button>`;
-      })
-      .join("") || `<p class="vide">${vif && !C.length ? T.vierge : T.rien}</p>`);
+    haut = tel && !f && tri == "tous" ? C.filter((c) => c.epingle) : [],
+    trouve = (c) => visibles(c).findLast((m) => m.t?.toLowerCase().includes(f));
+  $("#liste").innerHTML = Recherche.active
+    ? Recherche.page()
+    : (haut.length
+        ? `<div id="epingles">${haut.map((c) => `<button data-c="${c.id}" class="${c.nl ? "nl" : ""}">${av(c)}<span>${ech(c.n.split(" ")[0])}</span></button>`).join("")}</div>`
+        : "") +
+      (C.filter(
+        (c) =>
+          !haut.includes(c) &&
+          (tri == "tous" || (tri == "nonlus" ? c.nl : vif ? c.sup : c.m.some((m) => m.del))) &&
+          (!f || c.n.toLowerCase().includes(f) || trouve(c)),
+      )
+        .map((c) => rang(c, (f && trouve(c)) || (tri == "supprimes" && c.m.findLast((m) => m.del)) || undefined))
+        .join("") || `<p class="vide">${vif && !C.length ? T.vierge : T.rien}</p>`);
   const n = C.filter((c) => c.nl).length;
   n ? ($("#filtre").dataset.n = n) : delete $("#filtre").dataset.n;
   $("#retour b").textContent = n || "";
+  if (vif) navigator.setAppBadge?.(n).catch(() => {});
 }
 $("#liste").onclick = (e) => {
   const b = e.target.closest("[data-c]");
-  if (!b) return;
+  if (!b) return Recherche.clic(e);
   const c = C.find((c) => c.id == b.dataset.c);
   app.classList.add("ouvert");
   c.nl = 0;
@@ -120,9 +118,13 @@ $("#liste").onclick = (e) => {
   if (vif) Serveur.choisit(c);
   if (!tel && app.classList.contains("fiche")) fiche(page);
 };
-$("#cherche").oninput = () => {
-  if (vif) Serveur.cherche($("#cherche").value.trim().toLowerCase());
-  liste();
+$("#cherche").oninput = () => (vif ? Recherche.lance() : liste());
+$("#cherche").onfocus = $("#cherche").onblur = () => vif && Recherche.montre();
+// pressing a filter must not close the keyboard
+$("#filtres").onpointerdown = (e) => e.preventDefault();
+$("#filtres").onclick = (e) => {
+  const b = e.target.closest("[data-f]");
+  if (b) Recherche.appuie(b);
 };
 
 // --- conversation
@@ -192,6 +194,7 @@ function ouvrir(c) {
   dessine(c);
   fil.scrollTop = 1e6;
   degrade();
+  $("#bas").hidden = !c.tard;
 }
 function dessine(c) {
   const L = vif && !c.charge ? [] : visibles(c);
@@ -215,6 +218,14 @@ function dessine(c) {
   }).join("");
   formes();
   $$("#rows .b.encre").forEach(Effets.encre);
+}
+// brings a message to the middle of the screen and lights it for a moment
+function montreMessage(i) {
+  const b = $(`#rows [data-i="${i}"]`);
+  if (!b) return;
+  b.scrollIntoView({ block: "center" });
+  degrade();
+  b.animate([{ filter: "brightness(1.35)" }, { filter: "none" }], { duration: 1200, delay: 250, fill: "backwards" });
 }
 // a picture from the server, or one drawn here
 const vue = (x, w, h) => (x[0] == "/" ? x : Fond.image(x, w, h));
@@ -328,6 +339,7 @@ fil.addEventListener(
   () => {
     degrade();
     if (vif && !Papier.ouvert && fil.scrollTop < 800) Serveur.avant();
+    if (vif && !Papier.ouvert && cur?.tard && fil.scrollHeight - fil.scrollTop - fil.clientHeight < 800) Serveur.apres();
   },
   { passive: true },
 );
@@ -432,7 +444,8 @@ rows.onpointerup = rows.onpointercancel = rows.onpointermove = () => clearTimeou
 
 // --- sheets
 function feuille(h) {
-  $("#sheet").innerHTML = `<div class="corps">${h}</div><footer><button class="plein" data-ok>${T.ok}</button></footer>`;
+  // a title does not end with the dots of its button
+  $("#sheet").innerHTML = `<div class="corps">${h.replace("…</header>", "</header>")}</div><footer><button class="plein" data-ok>${T.ok}</button></footer>`;
   $("#sheet").classList.add("on");
   $("#voile").className = "on sombre";
 }
@@ -482,6 +495,7 @@ const TELEPHONE =
 const FEUILLE = '<svg viewBox="0 0 24 24"><path d="M12 15V3.500M8 7l4-4 4 4M8 10.500H6.500v10h11v-10H16"/></svg>',
   AGENDA =
     '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14.500" rx="3"/><path d="M4.500 9.500h15" stroke-width="2.500"/><path d="M8 13h.01M12 13h.01M16 13h.01M8 16h.01M12 16h.01" stroke-width="1.800"/></svg>',
+  LOUPE = '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.500"/><path d="M15 15l5.500 5.500"/></svg>',
   CROIX = '<svg viewBox="0 0 24 24"><path d="M5.500 5.500l13 13M18.500 5.500l-13 13"/></svg>',
   FLECHE = '<svg viewBox="0 0 24 24"><path d="M14.500 5l-7 7 7 7"/></svg>';
 let page = "";
@@ -505,7 +519,10 @@ function fiche(o) {
         ? `<div class="ronds membres">${groupe.map((n, i) => `<div>${av({ n, img: c.visages?.[i] })}${ech(n.split(" ")[0])}</div>`).join("")}</div>`
         : num &&
           `<a class="carte" href="tel:${num}"><small>${T.mobile}</small>${ech(c.tel)}<em>${TELEPHONE}</em></a>${c.ne ? `<div class="carte"><small>${T.anniv}</small>${new Date(c.ne + "T12:00").toLocaleDateString(T.loc, { day: "numeric", month: "long" })}<em>${AGENDA}</em></div>` : ""}`) ||
-        "") + `<button class="carte" data-exporte>${T.exporter}<em>${FEUILLE}</em></button>`,
+        "") +
+        (vif ? `<button class="carte" data-dedans>${T.chercherIci}<em>${LOUPE}</em></button>` : "") +
+        `<button class="carte" data-aller>${T.allerA}<em>${AGENDA}</em></button>` +
+        `<button class="carte" data-exporte>${T.exporter}<em>${FEUILLE}</em></button>`,
     ],
     [
       "fonds",
@@ -605,9 +622,12 @@ $("#fiche").onclick = (e) => {
   if (!b) return;
   if ("retour" in b.dataset) sortFiche();
   else if ("exporte" in b.dataset) Papier.choisir(cur);
+  else if ("dedans" in b.dataset) Recherche.chez(cur);
+  else if ("aller" in b.dataset) Recherche.allerA(cur);
   else if ("o" in b.dataset) onglet(b.dataset.o);
   else if ("fond" in b.dataset) change(b.dataset.fond);
 };
+$("#bas").onclick = () => Serveur.fin(cur);
 $("#reglages").onclick = () => reglages();
 function reglages() {
   const c = (k, t) => `<label>${t}<input type="checkbox" data-k="${k}" ${G[k] ? "checked" : ""}></label>`,
@@ -629,7 +649,11 @@ $("#sheet").onclick = (e) => {
   if ("ok" in b.dataset) ferme();
   else if ("sortir" in b.dataset) {
     ferme();
-    vif ? Serveur.demande("POST", "/api/logout").then(() => location.reload()) : app.classList.add("login");
+    vif
+      ? Appareil.avise(false)
+          .then(() => Serveur.demande("POST", "/api/logout"))
+          .then(() => location.reload())
+      : app.classList.add("login");
   } else if ("agir" in b.dataset) Serveur[b.dataset.agir](b);
   else if ("relier" in b.dataset) Serveur.relie();
   else if ("oter" in b.dataset)
@@ -645,6 +669,7 @@ $("#sheet").onclick = (e) => {
 };
 $("#sheet").onchange = (e) => {
   const k = e.target.dataset.k;
+  if (e.target.id == "avis") return Appareil.bascule(e.target);
   if (!k) return;
   garde(k, e.target.type == "checkbox" ? e.target.checked : e.target.value);
   if (vif && (k == "photos" || k == "videos")) {
@@ -701,6 +726,8 @@ function textes() {
   $$("[data-t]").forEach((e) => (e.textContent = T[e.dataset.t]));
   $$("[data-p]").forEach((e) => (e.placeholder = T[e.dataset.p]));
   $("#cherche").placeholder = T.chercher;
+  $("#bas").ariaLabel = T.derniers;
+  if (vif) Recherche.montre();
   $("#filtre").ariaLabel = T.filtrer;
   $("#retour").ariaLabel = T.retour;
 }

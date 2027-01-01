@@ -5,8 +5,14 @@ const Serveur = {
   etat: {},
   async demande(m, u, d) {
     const brut = d instanceof Blob,
-      r = await fetch(u, { method: m, headers: d && !brut ? { "content-type": "application/json" } : {}, body: d && (brut ? d : JSON.stringify(d)) }),
+      r = await fetch(u, {
+        method: m,
+        redirect: "manual",
+        headers: d && !brut ? { "content-type": "application/json" } : {},
+        body: d && (brut ? d : JSON.stringify(d)),
+      }),
       j = await r.json().catch(() => ({}));
+    if (r.type == "opaqueredirect") this.dehors();
     if (r.status == 401) {
       this.porte();
       throw Error("porte");
@@ -15,14 +21,29 @@ const Serveur = {
     return j;
   },
 
+  async hello() {
+    const r = await fetch("/api/hello", { redirect: "manual" });
+    if (r.type == "opaqueredirect") this.dehors();
+    return r.json();
+  },
+  // the sign-in page in front wants to see someone: loading the page again leads there. Not in a loop
+  dehors() {
+    try {
+      if (Date.now() - (sessionStorage.dehors || 0) > 3e4) {
+        sessionStorage.dehors = Date.now();
+        location.reload();
+      }
+    } catch {}
+    throw Error("dehors");
+  },
+
   // --- the door. Four faces: sign-in, first account (code), invitation (link), new password
   billet: "",
   async porte() {
-    const h = await (await fetch("/api/hello")).json(),
-      L = $("#login"),
+    const h = await this.hello(),
       p = $("#login p"),
       lien = /^#ticket=([0-9a-f]{64}|[0-9a-z]{4}-?[0-9a-z]{4})$/i.exec(location.hash)?.[1];
-    clearInterval(this.montre);
+    this.sourd();
     if (h.signed && !lien) return location.reload(); // another sign-in, in front, has closed the session
     let t = null,
       mode = h.ready ? "entree" : "neuf";
@@ -99,7 +120,17 @@ const Serveur = {
     }
   },
   async debut() {
-    const h = await (await fetch("/api/hello")).json();
+    let h;
+    try {
+      h = await this.hello();
+    } catch {
+      // no network: the page opened from what the browser keeps
+      $("#liste").innerHTML = `<p class="vide">${T.horsligne}</p>`;
+      app.classList.add("vierge");
+      clearTimeout(this.encore);
+      this.encore = setTimeout(() => this.debut(), 8000);
+      return;
+    }
     if (!h.signed || /^#ticket=/.test(location.hash)) return this.porte();
     this.h = h;
     const raison = /^#sso=([a-z]+)$/.exec(location.hash)?.[1];
@@ -109,23 +140,81 @@ const Serveur = {
     }
     await this.liste();
     if (cur) ouvrir(cur);
-    if (cur && !tel) this.charge(cur);
+    if (!this.lienChat() && cur && !tel) this.charge(cur);
+    this.ecoute();
+    Appareil.debut();
+  },
+  // a notification opens its conversation: /#chat=12
+  lienChat() {
+    const id = /^#chat=(\d+)$/.exec(location.hash)?.[1];
+    if (!id) return false;
+    history.replaceState(null, "", "/");
+    return this.va(id);
+  },
+  va(id) {
+    const c = C.find((c) => c.id == id);
+    if (!c) return false;
+    ferme();
+    sortFiche();
+    app.classList.add("ouvert");
+    c.nl = 0;
+    ouvrir(c);
+    this.choisit(c);
+    return true;
+  },
+  // the server says when something changes. A look from time to time stays useful if a proxy holds these lines back
+  ecoute() {
+    this.sourd();
+    const s = (this.ligneDirecte = new EventSource("/api/live"));
+    s.onmessage = () => {
+      clearTimeout(this.bientot);
+      this.bientot = setTimeout(() => this.regarde(), 250);
+    };
+    let n = 0;
+    this.montre = setInterval(() => {
+      if (document.hidden) return;
+      if (s.readyState == 2) this.ecoute();
+      if (s.readyState != 1 || ++n % 3 == 0) this.regarde();
+    }, 20000);
+  },
+  sourd() {
     clearInterval(this.montre);
-    this.montre = setInterval(() => document.hidden || this.regarde(), 20000);
+    this.ligneDirecte?.close();
+    this.ligneDirecte = null;
   },
   async regarde() {
     if (Papier.ouvert) return;
-    const avant = this.etat.change;
+    if (this.lit) return void (this.relire = true);
+    this.lit = true;
     try {
-      this.etat = await this.demande("GET", "/api/status");
+      await this.lis();
     } catch {
-      return;
+    } finally {
+      this.lit = false;
+      if (this.relire) {
+        this.relire = false;
+        this.regarde();
+      }
     }
+  },
+  async lis() {
+    const avant = this.etat.change;
+    this.etat = await this.demande("GET", "/api/status");
     if (this.etat.change == avant) return;
     await this.liste();
+    if (cur && !cur.charge && !tel) {
+      ouvrir(cur);
+      return this.charge(cur);
+    }
+    // what is on screen is read
+    if (cur?.nl && !document.hidden && (!tel || app.classList.contains("ouvert"))) {
+      this.lu(cur);
+      cur.nl = 0;
+      liste();
+    }
     if (cur?.charge && !cur.tard) {
       const pos = fil.scrollHeight - fil.scrollTop - fil.clientHeight;
-      await this.charge(cur, 0, pos);
+      await this.charge(cur, pos);
     }
   },
 
@@ -287,19 +376,59 @@ const Serveur = {
     }
     return i;
   },
-  async charge(c, depuis = 0, pos = 0) {
-    const q = depuis ? `from=${depuis}` : `limit=${Math.max(80, c.brut?.length || 0)}`,
-      r = await this.demande("GET", `/api/conversations/${c.id}?${q}`);
-    const neuf = JSON.stringify(r.messages);
-    if (c.charge && c.texte == neuf) return;
-    Object.assign(c, { brut: r.messages, plus: r.more, charge: true, texte: neuf });
+  async charge(c, pos = 0) {
+    const n = c.tard ? 80 : Math.min(500, Math.max(80, c.brut?.length || 0)),
+      r = await this.demande("GET", `/api/conversations/${c.id}?limit=${n}`);
+    const neuf = JSON.stringify(r.messages),
+      deja = c.charge && !c.tard;
+    if (deja && c.texte == neuf) return;
+    // far back in the past, the oldest ones already shown stay
+    const vieux = deja && c.brut.length > n ? c.brut.filter((m) => m.date < r.messages[0]?.date) : [];
+    Object.assign(c, { brut: [...vieux, ...r.messages], plus: vieux.length ? c.plus : r.more, charge: true, tard: false, texte: neuf });
+    c.m = this.messages(c.brut, c);
+    if (c != cur) return;
+    if (!deja) return ouvrir(c);
+    dessine(c);
+    fil.scrollTop = fil.scrollHeight - fil.clientHeight - (pos > 40 ? pos : 0);
+    degrade();
+  },
+  // lands on a message, or on the first one after a date
+  async saute(c, date, id) {
+    const r = await this.demande("GET", `/api/conversations/${c.id}?around=${date}&limit=80`);
+    Object.assign(c, { brut: r.messages, plus: r.more, tard: r.later, charge: true, texte: "" });
     c.m = this.messages(c.brut, c);
     if (c != cur) return;
     ouvrir(c);
-    if (pos > 40) fil.scrollTop = fil.scrollHeight - fil.clientHeight - pos;
-    if (depuis) {
-      const i = visibles(c).findIndex((m) => +m.d >= depuis);
-      $(`#rows [data-i="${i}"]`)?.scrollIntoView({ block: "center" });
+    const V = visibles(c),
+      i = V.findIndex((m) => (id ? m.id == id : +m.d >= date));
+    this.occupe = true;
+    montreMessage(i < 0 ? V.length - 1 : i);
+    requestAnimationFrame(() => (this.occupe = false));
+  },
+  fin(c) {
+    return this.charge(c);
+  },
+  async apres() {
+    const c = cur;
+    if (!c?.tard || this.occupe) return;
+    this.occupe = true;
+    try {
+      const r = await this.demande("GET", `/api/conversations/${c.id}?limit=150&after=${c.brut.at(-1).date}`),
+        la = new Set(c.brut.map((m) => m.id)),
+        N = r.messages.filter((m) => !la.has(m.id));
+      c.tard = r.later && N.length > 0;
+      c.brut = [...c.brut, ...N];
+      c.texte = "";
+      c.m = this.messages(c.brut, c);
+      if (c == cur) {
+        const y = fil.scrollTop;
+        dessine(c);
+        fil.scrollTop = y;
+        degrade();
+        $("#bas").hidden = !c.tard;
+      }
+    } finally {
+      this.occupe = false;
     }
   },
   async avant() {
@@ -326,27 +455,12 @@ const Serveur = {
   },
   choisit(c) {
     this.lu(c);
-    const h = this.trouve?.[c.id];
-    if (h || !c.charge) this.charge(c, h?.date);
+    if (c.tard || !c.charge) this.charge(c);
   },
   async medias(c) {
     const r = await this.demande("GET", `/api/conversations/${c.id}?media=true&limit=5000`);
     c.medias = this.messages(r.messages, c);
     if (c == cur && app.classList.contains("fiche")) fiche(page);
-  },
-  cherche(f) {
-    clearTimeout(this.delai);
-    if (!f) {
-      this.trouve = null;
-      return;
-    }
-    this.delai = setTimeout(async () => {
-      const r = await this.demande("GET", "/api/search?q=" + encodeURIComponent(f));
-      if ($("#cherche").value.trim().toLowerCase() == f) {
-        this.trouve = r;
-        liste();
-      }
-    }, 180);
   },
   async fond(c, k, f) {
     if (f) {
@@ -359,7 +473,7 @@ const Serveur = {
   champ: (n, t, v = "", o = "") => `<label>${t}<input name="${n}" value="${ech(v ?? "")}" autocomplete="off" ${o}></label>`,
   macs() {
     const m = this.etat.me || {};
-    return `<h3>${T.compte}</h3><div class="groupe">${this.ligne("compte", ech(m.name || ""), m.email || "")}${this.ligne("secret", m.password ? T.changer : T.choisir)}${this.h?.sso ? (m.sso ? `<div><span>${ech(this.h.sso)}</span><span class="suite">${T.relie}</span></div>` : this.ligne("relieSso", ech(this.h.sso), T.relierCompte)) : ""}</div><h3>${T.mac}</h3><div class="groupe">${(this.etat.devices || []).map((d) => `<div><span>${ech(d.name)}<small>${T.vuLe} ${quand(new Date(d.seen * 1e3))}</small></span><button class="oter" data-oter="${d.id}">${T.oter}</button></div>`).join("")}<button data-relier>${T.relier}</button></div>${m.admin ? `<h3>${T.instance}</h3><div class="groupe">${this.ligne("gens", T.comptes)}${this.ligne("poste", T.poste)}${this.ligne("unique", T.connexion)}</div>` : ""}`;
+    return `<h3>${T.compte}</h3><div class="groupe">${this.ligne("compte", ech(m.name || ""), m.email || "")}${this.ligne("secret", m.password ? T.changer : T.choisir)}${this.h?.sso ? (m.sso ? `<div><span>${ech(this.h.sso)}</span><span class="suite">${T.relie}</span></div>` : this.ligne("relieSso", ech(this.h.sso), T.relierCompte)) : ""}${this.ligne("sauvegarde", T.sauvegarde)}</div>${Appareil.reglages()}<h3>${T.mac}</h3><div class="groupe">${(this.etat.devices || []).map((d) => `<div><span>${ech(d.name)}<small>${T.vuLe} ${quand(new Date(d.seen * 1e3))}</small></span><button class="oter" data-oter="${d.id}">${T.oter}</button></div>`).join("")}<button data-relier>${T.relier}</button></div>${m.admin ? `<h3>${T.instance}</h3><div class="groupe">${this.ligne("gens", T.comptes)}${this.ligne("poste", T.poste)}${this.ligne("unique", T.connexion)}</div>` : ""}`;
   },
   // a sheet to fill in: "envoi" receives the fields and decides where to go next
   remplir(titre, h, envoi, ok = T.enregistrer, retour = reglages) {
@@ -484,7 +598,7 @@ const Serveur = {
       `<div class="groupe" style="margin-top:16px">${this.champ("name", T.nomBouton, s.name)}${this.champ("issuer", T.adresse, s.issuer, 'placeholder="https://id.example.com"')}${this.champ("client", T.client, s.client)}${this.champ("secret", T.secret, "", `type="password" autocomplete="new-password" placeholder="${s.secret ? "••••••••" : ""}"`)}${this.champ("url", T.adresseSite, s.url)}</div><div class="groupe" style="margin-top:16px"><label>${T.motdepasse}<input type="checkbox" id="mdpAussi" ${s.password ? "checked" : ""}></label></div><p class="aide" style="margin-top:12px">${T.aideSso}</p><div class="groupe"><div class="copie"></div></div>`,
       async (v) => {
         await this.demande("POST", "/api/admin/sso", { ...v, password: $("#mdpAussi").checked });
-        this.h = await (await fetch("/api/hello")).json();
+        this.h = await this.hello();
         await this.relit();
       },
     );
@@ -492,6 +606,24 @@ const Serveur = {
       montre = () => ($("#sheet .copie").textContent = u.value.trim().replace(/\/+$/, "") + "/sso/callback");
     u.oninput = montre;
     montre();
+  },
+  async sauvegarde() {
+    const t = await this.demande("GET", "/api/backup"),
+      poids = (n) => (n > 1e9 ? (n / 1e9).toLocaleString(T.loc, { maximumFractionDigits: 1 }) + T.go : Math.ceil(n / 1e6).toLocaleString(T.loc) + T.mo);
+    this.remplir(
+      T.sauvegarde,
+      `<div class="groupe" style="margin-top:16px">${this.champ("un", T.mdp, "", `type="password" autocomplete="new-password" placeholder="${T.douze}"`)}${this.champ("deux", T.encoreUneFois, "", 'type="password" autocomplete="new-password"')}<label>${T.avecFichiers}<span class="suite">${poids(t.files)}<input type="checkbox" id="avecFichiers" checked></span></label></div><p class="aide" style="margin-top:12px">${T.aideSauvegarde}</p>`,
+      async (v) => {
+        if (v.un != v.deux) throw Error("deux");
+        const r = await this.demande("POST", "/api/backup", { password: v.un, files: $("#avecFichiers").checked }),
+          a = document.createElement("a");
+        a.href = r.link;
+        a.download = "";
+        a.click();
+        feuille(`<header>${T.sauvegarde}</header><p class="aide" style="margin-top:16px">${T.partiSauvegarde}</p>`);
+      },
+      T.telecharger,
+    );
   },
   async relie() {
     const r = await this.demande("POST", "/api/pairing");
@@ -507,3 +639,96 @@ const Serveur = {
       }, 2000);
   },
 };
+
+// What belongs to this device: notifications, and the icon on the Home Screen
+const Appareil = {
+  abonne: false,
+  installer: null,
+  seul: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+  tactile: matchMedia("(pointer: coarse)").matches,
+  ios: /iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1),
+  get peut() {
+    return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  },
+  async abonnement() {
+    return this.peut ? (await navigator.serviceWorker.ready).pushManager.getSubscription() : null;
+  },
+  async debut() {
+    try {
+      const a = await this.abonnement();
+      this.abonne = !!a && Notification.permission == "granted";
+      // the session may be a new one
+      if (this.abonne) await this.envoie(a);
+    } catch {}
+  },
+  envoie(a) {
+    const { endpoint, keys } = a.toJSON();
+    return Serveur.demande("POST", "/api/push", { endpoint, public: keys.p256dh, secret: keys.auth, lang: racine.lang });
+  },
+  async avise(on) {
+    try {
+      let a = await this.abonnement();
+      if (!on) {
+        if (a) {
+          await Serveur.demande("DELETE", "/api/push", { endpoint: a.endpoint });
+          await a.unsubscribe();
+        }
+        return (this.abonne = false);
+      }
+      if ((await Notification.requestPermission()) != "granted") return false;
+      const { pushManager: p } = await navigator.serviceWorker.ready,
+        ou = { userVisibleOnly: true, applicationServerKey: (await Serveur.demande("GET", "/api/push")).key };
+      try {
+        a = await p.subscribe(ou);
+      } catch (e) {
+        // made with the key of another server
+        if (!a) throw e;
+        await a.unsubscribe();
+        a = await p.subscribe(ou);
+      }
+      await this.envoie(a);
+      return (this.abonne = true);
+    } catch {
+      return false;
+    }
+  },
+  async bascule(x) {
+    const veut = x.checked;
+    x.disabled = true;
+    x.checked = await this.avise(veut);
+    x.disabled = false;
+    $("#sheet .avis").textContent = veut && !x.checked ? T.avisRefus : "";
+  },
+  reglages() {
+    const a = this.peut ? `<label>${T.notifications}<input type="checkbox" id="avis" ${this.abonne ? "checked" : ""}></label>` : "",
+      i = !this.seul && (this.installer || this.tactile) ? Serveur.ligne("installe", T.accueil) : "";
+    return a || i
+      ? `<h3>${T.appareil}</h3><div class="groupe">${i}${a}</div><p class="aide avis" style="margin-top:8px">${!this.peut && this.ios && !this.seul ? T.avisAccueil : ""}</p>`
+      : "";
+  },
+  installe() {
+    if (this.installer) {
+      this.installer.prompt();
+      this.installer = null;
+      return ferme();
+    }
+    feuille(`<header>${T.accueil}</header><ol class="etapes">${(this.ios ? T.etapesIos : T.etapesAndroid).map((x) => `<li>${x}</li>`).join("")}</ol>`);
+  },
+};
+Serveur.installe = () => Appareil.installe();
+if (Serveur.vif) {
+  navigator.serviceWorker?.register("/sw.js").catch(() => {});
+  navigator.serviceWorker?.addEventListener("message", (e) => e.data?.chat && Serveur.va(e.data.chat));
+  addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    Appareil.installer = e;
+  });
+  const revient = () => {
+    if (document.hidden) return Serveur.sourd();
+    if (!Serveur.h?.signed) return Serveur.h || Serveur.debut();
+    Serveur.ecoute();
+    Serveur.regarde();
+  };
+  document.addEventListener("visibilitychange", revient);
+  addEventListener("online", revient);
+}
