@@ -9,10 +9,13 @@ A self-hosted, read-only viewer for your own iMessage history. Your Mac sends a 
 Open `prototype/index.html` in a browser. Nothing to install.
 
 - Mac layout on wide screens, iPhone layout on narrow ones, light and dark
-- Conversation list with search and filters, aurora background
-- English and French
+- Conversation list with search and filters, pinned conversations, groups
+- Reactions, replies, edit history, photos, audio messages and link previews
+- Animated backgrounds: Colour, Sky, Water and Aurora
+- Every bubble and screen effect, replayed on demand
+- Contact page, English and French
 
-The rule: nothing goes in unless it is measured on the real app or written in Apple's Human Interface Guidelines. Reactions, replies, edits, photos, audio, groups and message effects will come once each has been checked against the original.
+The rule: nothing goes in unless it is measured on the real app or written in Apple's Human Interface Guidelines.
 
 ## Planned
 
@@ -23,7 +26,7 @@ The rule: nothing goes in unless it is measured on the real app or written in Ap
 
 ## Notes
 
-No Apple font, sound, image or emoji file is included. The background is drawn from scratch, and Apple devices use the fonts and emoji they already have. This project is not affiliated with Apple.
+No Apple font, sound, image or emoji file is included. Backgrounds, effects and icons are drawn from scratch, and Apple devices use the fonts and emoji they already have. This project is not affiliated with Apple.
 
 ## License
 
