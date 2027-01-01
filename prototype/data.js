@@ -1,18 +1,19 @@
-// Conversations inventées pour le prototype.
-const pic=(s,a,b,c)=>"data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 ${s}"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="540" height="${s}" fill="url(#g)"/><circle cx="390" cy="${s*.34}" r="46" fill="#fff" opacity=".85"/><path d="M0 ${s*.72}L120 ${s*.44}L210 ${s*.62}L330 ${s*.36}L540 ${s*.7}V${s}H0z" fill="${c}" opacity=".55"/><path d="M0 ${s*.84}L150 ${s*.62}L290 ${s*.8}L430 ${s*.6}L540 ${s*.78}V${s}H0z" fill="${c}"/></svg>`);
-const LEA={n:"Léa Martin",e:"🦊",c:"#ffb36b,#ff7a45"},NOE={n:"Noé Petit",e:"🐻",c:"#8fd3ff,#4a90f0"},INES={n:"Inès Roche",e:"🐸",c:"#b5ec8f,#4fbf62"};
+// Conversations inventées. j = il y a combien de jours, h = heure.
+// Chaque message : [qui, texte, minutes après le précédent, options]. 1 = moi, 0 = l'autre.
+const J=(j,h)=>{const d=new Date();d.setDate(d.getDate()-j);const[a,b]=h.split(":");d.setHours(a,b,0,0);return d};
 const C=[
-{id:"lea",p:LEA,fond:"none",m:[
- {d:"Mercredi",h:"18:22"},{t:"T'es rentré de la rando ?",h:"18:22"},{me:1,t:"Oui à l'instant, regarde",h:"18:24"},{me:1,img:pic(400,"#ffb88a","#ff6f91","#4b2a5e"),h:"18:24",tap:["❤️"]},
- {t:"WOW",h:"18:25",tx:"gros"},{t:"C'était où ?",h:"18:25"},{me:1,t:"Le lac d'Allos, 3 h de montée",h:"18:26",ed:["Le lac d'Alos, 2 h de montée"]},{t:"On y retourne samedi",h:"18:27",tap:["👍",1]},
- {d:"Hier",h:"21:04"},{me:1,t:"J'ai une surprise pour toi",h:"21:04",fx:"encre"},{t:"Quoi ?? Dis-moi",h:"21:05",tx:"secoue"},{me:1,t:"Samedi, 9 h, devant chez toi",h:"21:06",r:"Quoi ?? Dis-moi"},{t:"Finalement je peux pas samedi",h:"21:07",del:1},{t:"Si, c'est bon !",h:"21:09"},{t:"😍",h:"21:09"},
- {d:"Aujourd'hui",h:"00:00"},{me:1,t:"Bonne année Léa !",h:"00:00",fx:"feux",lu:["Lu à","00:02"]},{t:"Bonne année !! 🎉",h:"00:02",fx:"confettis"},{t:"Plein de randos cette année",h:"00:02",tx:"vagues",tap:["❤️",1]}]},
-{id:"rando",grp:1,p:{n:"Rando du dimanche",g:[LEA,NOE,INES]},fond:"ciel",m:[
- {d:"Mardi",h:"12:10"},{w:NOE,t:"On part à quelle heure ?",h:"12:10"},{w:INES,t:"9 h au parking",h:"12:11"},{w:INES,lien:["Météo des cimes, dimanche","meteo-exemple.fr"],img:pic(300,"#9fd0ff","#eaf6ff","#3d6f8f"),h:"12:11"},{me:1,t:"Parfait, j'amène le café ☕️",h:"12:14",tap:["❤️"]},{w:LEA,t:"Et moi les gâteaux",h:"12:15"},{w:NOE,t:"Vous êtes les meilleurs",h:"12:16",tx:"fleur"}]},
-{id:"maman",p:{n:"Maman",e:"🌷",c:"#ffc2e0,#f27fb2"},fond:"aurore",m:[
- {d:"Lundi",h:"19:12"},{t:"Tu es bien arrivé ?",h:"19:12"},{me:1,t:"Oui, il neige ici",h:"19:20"},{me:1,t:"On voit même des aurores",h:"19:20"},{t:"Oh la chance",h:"19:31"},{t:"Couvre-toi bien",h:"19:31"},{t:"Et prends des photos pour moi",h:"19:32",tap:["❤️",1]},{d:"Hier",h:"19:40"},{t:"Tu as bien mangé ?",h:"19:40"},{me:1,t:"Oui maman 😄",h:"19:52",tx:"oui"},{t:"",voc:14,h:"19:55"},{me:1,t:"Gros bisous",h:"19:58",fx:"amour",lu:["Distribué"]}]},
-{id:"noe",p:NOE,nl:1,fond:"eau",m:[{d:"Aujourd'hui",h:"11:32"},{t:"Tu viens jouer ce soir ?",h:"11:32"},{t:"J'ai fini le niveau 12 !!",h:"11:33",fx:"lasers"}]},
-{id:"colis",sms:1,p:{n:"38 012",i:1},fond:"none",m:[{d:"Hier",h:"14:02"},{t:"Votre colis arrive aujourd'hui entre 15 h et 17 h. Répondez 1 pour changer de jour.",h:"14:02"},{me:1,t:"1",h:"14:05",lu:["Envoyé par SMS"]},{t:"C'est noté : livraison demain.",h:"14:05"}]},
-{id:"ines",p:INES,fond:"none",m:[{d:"Dimanche",h:"10:12"},{t:"Joyeux anniversaire !",h:"10:12",fx:"ballons"},{me:1,t:"Merci Inès, trop gentil",h:"10:20",fx:"doux"},{t:"ON FÊTE ÇA QUAND ?",h:"10:21",fx:"fort"}]},
-{id:"hugo",p:{n:"Hugo Bernard"},fond:"vagues",m:[{d:"Samedi",h:"16:48"},{me:1,t:"Je te rends ton livre lundi",h:"16:48"},{t:"Pas de souci, prends ton temps",h:"16:50"}]}];
-const EFFETS=["impact","fort","doux","encre","echo","projecteur","ballons","confettis","amour","lasers","feux","celebration"],FONDS=["none","ciel","eau","aurore","vagues"];
+{id:"camille",n:"Camille Roux",fond:"aurore",s:[
+ [J(2,"18:12"),[[0,"Tu as pu passer à la poste ?"],[1,"Non, c’était fermé",6],[1,"J’y retourne demain",0],[0,"Ok",2],[0,"Il faut la pièce d’identité",0],[0,"Et l’avis de passage",0]]],
+ [J(1,"12:40"),[[1,"C’est bon je l’ai"],[0,"Super",3],[0,"Il est gros ?",0],[1,"Ça va",1],[1,"Je le pose dans l’entrée",0],[0,"Merci",9]]],
+ [J(0,"09:04"),[[0,"Tu rentres à quelle heure ce soir ?"],[0,"Je fais des lasagnes",0],[1,"Vers 19 h",4],[1,"Je prends du pain",0,{lu:1}],[0,"Parfait",12]]]]},
+{id:"papa",n:"Papa",nl:1,s:[[J(1,"20:31"),[[0,"Appelle-moi quand tu peux, rien d’urgent"]]]]},
+{id:"hugo",n:"Hugo Bernard",s:[[J(2,"16:48"),[[1,"Je te rends ton livre lundi"],[0,"Pas de souci, prends ton temps",2],[0,"Tu en es où ?",0],[1,"Chapitre 12",11],[0,"Attends la fin du 13",1],[0,"Non en fait je dis rien",0,{del:1}],[1,"Trop tard",1],[0,"😂",0]]]]},
+{id:"ines",n:"Inès Garnier",s:[[J(3,"10:12"),[[0,"On se retrouve devant le ciné à 20 h ?"],[1,"Oui, je prends les places",5],[0,"Je te rembourse sur place",1],[1,"Laisse, tu as payé la dernière fois",2,{lu:1}]]]]},
+{id:"num",n:"+33 6 00 00 00 00",num:1,s:[[J(5,"08:55"),[[0,"Bonjour, je passe relever le compteur mardi entre 9 h et 11 h. Merci de laisser l’accès libre."],[1,"Bonjour, c’est noté",40]]]]},
+{id:"colis",n:"Livraison",num:1,sms:1,s:[[J(8,"14:02"),[[0,"Votre colis arrive aujourd’hui entre 15 h et 17 h. Répondez 1 pour changer de jour."],[1,"1",3],[0,"C’est noté. Nouvelle livraison demain matin.",0]]]]},
+{id:"lea",n:"Léa Martin",s:[[J(11,"21:15"),[[0,"Bien rentrée"],[1,"Top, bonne nuit",1]]]]},
+{id:"yanis",n:"Yanis Lefèvre",s:[[J(16,"13:20"),[[1,"Tu as encore la perceuse ?"],[0,"Oui, passe quand tu veux",25]]]]},
+{id:"dentiste",n:"Cabinet dentaire",num:1,sms:1,s:[[J(23,"09:00"),[[0,"Rappel : rendez-vous demain à 10 h 30."]]]]},
+{id:"maud",n:"Maud Perrin",s:[[J(31,"17:44"),[[0,"Merci pour samedi, c’était chouette"],[1,"On remet ça vite",8]]]]},
+{id:"theo",n:"Théo Blanc",s:[[J(40,"19:02"),[[0,"Match reporté à dimanche"],[1,"Ok je préviens les autres",3]]]]}];
+for(const c of C)c.m=c.s.flatMap(([d,l])=>{let t=+d;return l.map(([me,x,min=0,o],i)=>({me,t:x,d:new Date(t+=min*6e4),tete:!i,...o}))});
