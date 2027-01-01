@@ -97,15 +97,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
 }
 
-// Without a window: `iMwassage pair <address> <code>`, then `iMwassage sync`.
+// Without a window: `iMwassage pair <address> <code> ["Name: value" …]`, then `iMwassage sync`.
 let words = CommandLine.arguments.dropFirst()
 if let verb = words.first, ["pair", "sync"].contains(verb) {
     Task { @MainActor in
         let engine = Engine()
         do {
-            if verb == "pair", words.count == 3 {
-                let s = try await Server.pair(address: words[words.startIndex + 1], code: words[words.startIndex + 2])
-                Store.save(Store.Saved(url: s.url, token: s.token))
+            if verb == "pair", words.count >= 3 {
+                let s = try await Server.pair(address: words[words.startIndex + 1], code: words[words.startIndex + 2], headers: words.dropFirst(3).map { h in
+                    let p = h.split(separator: ":", maxSplits: 1).map(String.init)
+                    return Store.Header(name: p.first ?? "", value: p.count == 2 ? p[1] : "")
+                })
+                Store.save(Store.Saved(url: s.url, token: s.token, headers: s.headers))
                 print("connected to \(s.url.absoluteString)")
             } else {
                 guard engine.ready else { throw engine.saved == nil ? Trouble.unpaired : Trouble.access }

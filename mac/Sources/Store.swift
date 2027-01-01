@@ -2,12 +2,18 @@ import Foundation
 
 /// What the app remembers: a small folder in Application Support, readable by you only.
 enum Store {
+    /// Sent with every request, for servers that sit behind another sign-in.
+    struct Header: Codable, Hashable {
+        var name = "", value = ""
+    }
+
     struct Saved: Codable {
         var url: URL
         var token: String
         var sent: String?
         var contacts: String?
         var last: Date?
+        var headers: [Header]?
     }
 
     static let folder: URL = {

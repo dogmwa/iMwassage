@@ -23,10 +23,24 @@ final class Engine: ObservableObject {
         if c != canReadContacts { canReadContacts = c }
     }
 
-    func connect(_ address: String, _ code: String) async throws {
-        let s = try await Server.pair(address: address, code: code)
-        saved = Store.Saved(url: s.url, token: s.token)
+    func connect(_ address: String, _ code: String, _ headers: [Store.Header]) async throws {
+        let s = try await Server.pair(address: address, code: code, headers: headers)
+        saved = Store.Saved(url: s.url, token: s.token, headers: s.headers)
         Store.save(saved)
+        start(everything: true)
+    }
+
+    /// A new address or new headers, tried before they replace the old ones. The Mac stays paired.
+    func change(_ address: String, _ headers: [Store.Header]) async throws {
+        guard let old = saved else { return }
+        let server = Server(url: try Server.address(address), token: old.token, headers: try Server.clean(headers))
+        try await server.check()
+        task?.cancel()
+        await task?.value
+        remember {
+            $0.url = server.url
+            $0.headers = server.headers
+        }
         start(everything: true)
     }
 
@@ -75,7 +89,7 @@ final class Engine: ObservableObject {
 
     private func pass() async throws {
         guard let s = saved else { return }
-        let server = Server(url: s.url, token: s.token)
+        let server = Server(url: s.url, token: s.token, headers: s.headers ?? [])
 
         let now = Messages.stamp
         if now != stamp || Date().timeIntervalSince(lastFull) > 3600 {

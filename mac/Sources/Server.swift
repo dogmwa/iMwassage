@@ -2,13 +2,16 @@ import CryptoKit
 import Foundation
 
 enum Trouble: Error {
-    case address, code, unpaired, unreachable, refused(Int), access, database
+    case address, code, unpaired, unreachable, missing, gate, header, refused(Int), access, database
     var text: String {
         switch self {
         case .address: say("Adresse incorrecte.", "This address is not valid.")
         case .code: say("Code incorrect ou expiré. Demandez-en un nouveau sur le site.", "Wrong or expired code. Ask the site for a new one.")
         case .unpaired: say("Ce Mac a été retiré du serveur. Connectez-le à nouveau.", "This Mac was removed from the server. Connect it again.")
         case .unreachable: say("Le serveur ne répond pas.", "The server does not answer.")
+        case .missing: say("Il n’y a pas de serveur iMwassage à cette adresse.", "There is no iMwassage server at this address.")
+        case .gate: say("Une page de connexion bloque l’accès au serveur. Ajoutez les en-têtes qu’elle demande.", "A sign-in page stands in front of the server. Add the headers it asks for.")
+        case .header: say("Un en-tête n’est pas valide.", "A header is not valid.")
         case .refused(let n): say("Le serveur a répondu \(n).", "The server answered \(n).")
         case .access: say("L’accès aux messages n’est pas autorisé.", "Access to your messages is not allowed.")
         case .database: say("La copie des messages n’a pas pu être lue.", "The copy of your messages could not be read.")
@@ -19,16 +22,22 @@ enum Trouble: Error {
 func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 { digest.map { String(format: "%02x", $0) }.joined() }
 
 /// Talks to the iMwassage server. Only sends: nothing here can read a conversation back.
-struct Server {
+struct Server: Sendable {
     let url: URL
     var token = ""
+    var headers: [Store.Header] = []
+
+    /// A redirect means another site answers: following it would hand over the headers.
+    private final class Stay: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    }
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 120
         c.timeoutIntervalForResource = 3600
         c.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: Stay(), delegateQueue: nil)
     }()
 
     /// Plain http is accepted at home only, where no certificate exists.
@@ -52,9 +61,24 @@ struct Server {
         return url
     }
 
+    /// Empty lines are ignored. Names the app uses itself are refused.
+    static func clean(_ typed: [Store.Header]) throws -> [Store.Header] {
+        let letters = CharacterSet(charactersIn: "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        let own = ["authorization", "host", "content-length", "content-type", "connection", "transfer-encoding"]
+        return try typed.map { Store.Header(name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines), value: $0.value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.name.isEmpty || !$0.value.isEmpty }
+            .map { h in
+                guard !h.name.isEmpty, !h.value.isEmpty, h.name.unicodeScalars.allSatisfy(letters.contains), !own.contains(h.name.lowercased()),
+                    h.value.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 })
+                else { throw Trouble.header }
+                return h
+            }
+    }
+
     private func request(_ method: String, _ path: String, _ type: String? = nil) -> URLRequest {
         var r = URLRequest(url: URL(string: url.absoluteString + path)!)
         r.httpMethod = method
+        headers.forEach { r.setValue($0.value, forHTTPHeaderField: $0.name) }
         if !token.isEmpty { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let type { r.setValue(type, forHTTPHeaderField: "Content-Type") }
         return r
@@ -67,8 +91,13 @@ struct Server {
                 let (data, response) = try await run()
                 switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
                 case 200..<300: return data
-                case 401: throw Trouble.unpaired
+                case 300..<400: throw Trouble.gate
+                // our server always says why, in JSON; anything else comes from what stands in front
+                case 401, 403:
+                    guard let why = try? JSONDecoder().decode([String: String].self, from: data)["error"] else { throw Trouble.gate }
+                    throw why == "pair" ? Trouble.unpaired : why == "code" ? .code : .refused((response as? HTTPURLResponse)?.statusCode ?? 0)
                 case 500... where left > 0: break
+                case 404: throw Trouble.missing
                 case let n: throw Trouble.refused(n)
                 }
             } catch let t as Trouble { throw t } catch {
@@ -106,16 +135,26 @@ struct Server {
         _ = try await finish { try await Self.session.upload(for: sent, fromFile: file) }
     }
 
-    /// Trades the short code shown by the site for the key of this Mac.
-    static func pair(address typed: String, code: String) async throws -> Server {
+    /// Is iMwassage really there?
+    private func hello() async throws {
         struct Hello: Decodable { let app: String }
+        let answer = try await get("/api/hello", tries: 1)
+        guard let h = try? JSONDecoder().decode(Hello.self, from: answer), h.app == "imwassage" else { throw Trouble.gate }
+    }
+
+    /// Is this Mac known there?
+    func check() async throws {
+        try await hello()
+        _ = try await get("/api/sync/files", tries: 1)
+    }
+
+    /// Trades the short code shown by the site for the key of this Mac.
+    static func pair(address typed: String, code: String, headers: [Store.Header] = []) async throws -> Server {
         struct Key: Decodable { let token: String }
-        var s = Server(url: try address(typed))
-        guard let hello = try? JSONDecoder().decode(Hello.self, from: try await s.get("/api/hello", tries: 1)), hello.app == "imwassage" else { throw Trouble.unreachable }
-        do {
-            let d = try await s.call("POST", "/api/pair", json: ["code": code, "name": Host.current().localizedName ?? "Mac"], tries: 1)
-            s.token = try JSONDecoder().decode(Key.self, from: d).token
-            return s
-        } catch Trouble.refused(403) { throw Trouble.code }
+        var s = Server(url: try address(typed), headers: try clean(headers))
+        try await s.hello()
+        let d = try await s.call("POST", "/api/pair", json: ["code": code, "name": Host.current().localizedName ?? "Mac"], tries: 1)
+        s.token = try JSONDecoder().decode(Key.self, from: d).token
+        return s
     }
 }

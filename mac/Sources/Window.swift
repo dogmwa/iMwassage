@@ -10,6 +10,8 @@ final class Form: ObservableObject {
     @Published var busy = false
     @Published var wrong: String?
     @Published var confirm = false
+    @Published var headers: [Store.Header] = []
+    @Published var editing = false
     @Published var atLogin = SMAppService.mainApp.status == .enabled
 }
 
@@ -23,6 +25,8 @@ struct MainView: View {
                 Connect(engine: engine, form: form)
             } else if !engine.canReadMessages || !(engine.canReadContacts || skipContacts) {
                 Access(engine: engine)
+            } else if form.editing {
+                Edit(engine: engine, form: form)
             } else {
                 Status(engine: engine, form: form)
             }
@@ -59,6 +63,7 @@ private struct Connect: View {
             TextField(say("Code", "Code"), text: $form.code, prompt: Text(verbatim: "XXXX-XXXX")).monospaced()
         }
         .textFieldStyle(.roundedBorder).controlSize(.large).labelsHidden().disableAutocorrection(true).onSubmit(go)
+        HeaderFields(form: form).padding(.top, 14)
         Text(form.wrong ?? " ").font(.callout).foregroundStyle(.red).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
         Button(action: go) { Text(form.busy ? say("Connexion…", "Connecting…") : say("Connecter", "Connect")).frame(maxWidth: .infinity) }
             .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
@@ -70,8 +75,72 @@ private struct Connect: View {
         form.wrong = nil
         Task {
             do {
-                try await engine.connect(form.address, form.code)
+                try await engine.connect(form.address, form.code, form.headers)
                 form.code = ""
+            } catch { form.wrong = (error as? Trouble)?.text ?? error.localizedDescription }
+            form.busy = false
+        }
+    }
+}
+
+/// Name and value pairs. Pasting "Name: value" in the first field fills both.
+private struct HeaderFields: View {
+    @ObservedObject var form: Form
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(form.headers.indices, id: \.self) { i in
+                HStack(spacing: 6) {
+                    TextField(say("Nom", "Name"), text: Binding(get: { i < form.headers.count ? form.headers[i].name : "" }, set: { name(i, $0) }), prompt: Text(say("Nom", "Name")))
+                    TextField(say("Valeur", "Value"), text: Binding(get: { i < form.headers.count ? form.headers[i].value : "" }, set: { if i < form.headers.count { form.headers[i].value = $0 } }), prompt: Text(say("Valeur", "Value")))
+                    Button { if i < form.headers.count { form.headers.remove(at: i) } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).accessibilityLabel(say("Retirer", "Remove"))
+                }
+            }
+            Button(say("Ajouter un en-tête…", "Add a Header…")) { form.headers.append(.init()) }.buttonStyle(.link)
+        }
+        .textFieldStyle(.roundedBorder).labelsHidden().disableAutocorrection(true)
+    }
+    private func name(_ i: Int, _ text: String) {
+        guard i < form.headers.count else { return }
+        let parts = text.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        if parts.count == 2, !parts[1].isEmpty { form.headers[i] = .init(name: parts[0], value: parts[1]) } else { form.headers[i].name = text }
+    }
+}
+
+/// Address and headers of a Mac already connected.
+private struct Edit: View {
+    @ObservedObject var engine: Engine
+    @ObservedObject var form: Form
+    var body: some View {
+        Header(title: say("Connexion", "Connection"), text: say("Les en-têtes sont envoyés avec chaque demande, pour passer une page de connexion placée devant le serveur.", "Headers are sent with every request, to get past a sign-in page placed in front of the server."))
+        TextField(say("Adresse du serveur", "Server address"), text: $form.address).textFieldStyle(.roundedBorder).controlSize(.large).labelsHidden().disableAutocorrection(true).padding(.bottom, 14)
+        HeaderFields(form: form)
+        Text(form.wrong ?? " ").font(.callout).foregroundStyle(.red).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+        HStack(spacing: 10) {
+            Button(say("Annuler", "Cancel")) { close() }.keyboardShortcut(.cancelAction)
+            Button(form.busy ? say("Essai…", "Checking…") : say("Enregistrer", "Save"), action: save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(form.busy)
+        }
+        .controlSize(.large).padding(.bottom, 18)
+        Button(form.confirm ? say("Confirmer la déconnexion", "Confirm Disconnection") : say("Déconnecter ce Mac", "Disconnect This Mac")) {
+            guard form.confirm else { form.confirm = true; return }
+            close()
+            form.headers = []
+            engine.disconnect()
+        }
+        .buttonStyle(.link)
+    }
+    private func close() {
+        form.wrong = nil
+        form.confirm = false
+        form.editing = false
+    }
+    private func save() {
+        form.busy = true
+        form.wrong = nil
+        Task {
+            do {
+                try await engine.change(form.address, form.headers)
+                close()
             } catch { form.wrong = (error as? Trouble)?.text ?? error.localizedDescription }
             form.busy = false
         }
@@ -135,9 +204,10 @@ private struct Status: View {
             HStack {
                 Text(engine.saved?.url.host ?? "").lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button(form.confirm ? say("Confirmer", "Confirm") : say("Déconnecter", "Disconnect")) {
-                    if form.confirm { engine.disconnect() }
-                    form.confirm.toggle()
+                Button(say("Modifier…", "Change…")) {
+                    form.address = engine.saved?.url.absoluteString ?? ""
+                    form.headers = engine.saved?.headers ?? []
+                    form.editing = true
                 }
                 .buttonStyle(.link)
             }
