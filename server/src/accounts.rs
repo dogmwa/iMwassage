@@ -279,7 +279,7 @@ mod tests {
         ticket(&db, &code, Some(a), None, 100).unwrap();
         assert_eq!(read_ticket(&db, &link, 50).unwrap().unwrap().1.unwrap(), "x@example.com");
         assert_eq!(
-            read_ticket(&db, &format!("{}-{}", &code[..4].to_lowercase(), &code[4..]), 50)
+            read_ticket(&db, &format!("{}-{}", code[..4].to_lowercase(), &code[4..]), 50)
                 .unwrap()
                 .unwrap()
                 .0,

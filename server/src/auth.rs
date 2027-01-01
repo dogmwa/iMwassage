@@ -54,7 +54,7 @@ mod tests {
     fn codes() {
         let c = code();
         assert_eq!(c.len(), 8);
-        assert_eq!(clean_code(&format!("{}-{} ", &c[..4].to_lowercase(), &c[4..])), c);
+        assert_eq!(clean_code(&format!("{}-{} ", c[..4].to_lowercase(), &c[4..])), c);
     }
     #[test]
     fn password() {
