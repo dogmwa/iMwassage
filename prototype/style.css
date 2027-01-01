@@ -16,7 +16,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #007aff88;outline-of
 
 #app{position:absolute;inset:0;overflow:hidden;background:var(--bg);isolation:isolate}
 #fx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:30}
-#bg{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s}.fond #bg{opacity:1}
+#bg{position:absolute;inset:0;width:100%;height:100%;opacity:0}.fond #bg{opacity:1}
 
 /* liste */
 #side{position:absolute;z-index:5;inset:0 auto 0 0;width:320px;overflow:hidden;background:var(--cote);-webkit-backdrop-filter:blur(60px) saturate(160%);backdrop-filter:blur(60px) saturate(160%);transition:transform .5s var(--sm)}.seul #side{transform:translateX(-101%)}
@@ -110,7 +110,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #007aff88;outline-of
 #pop button{display:flex;align-items:center;gap:11px;width:100%;min-height:36px;padding:0 12px;border-radius:16px;text-align:start;font-size:14px;position:relative;z-index:1}.phone #pop button{min-height:46px;font-size:17px}#pop button:hover{background:#78788029}#pop svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}#pop .vu{visibility:hidden}#pop .on .vu{visibility:visible}
 #pop .grille{display:grid;grid-template-columns:repeat(2,1fr);width:340px}#pop .grille button{justify-content:center}
 #vue{position:absolute;inset:0;z-index:26;display:none;touch-action:none}#vue.on{display:block}#vue i{position:absolute;inset:0;background:var(--bg)}#vue img{position:absolute;border-radius:0;cursor:grab;-webkit-user-drag:none}#vue .glass{position:absolute;top:calc(var(--top,0px) + 8px);left:12px;color:var(--ink);z-index:2}
-#icone{position:fixed;z-index:60;left:50%;top:50%;width:112px;height:112px;margin:-56px;border-radius:26px;display:none;place-items:center;background:linear-gradient(#6ff08c,#1fc04a);pointer-events:none}#icone svg,.logo svg{width:70%;height:70%}
+#noir{position:fixed;inset:0;z-index:60;background:#000;pointer-events:none}.logo svg{width:70%;height:70%}
 .choix{display:flex;gap:3px;background:#78788024;border-radius:10px;padding:2px}.choix button{min-height:30px;padding:0 11px;border-radius:8px;font-size:14px}.choix .on{background:var(--pouce);box-shadow:0 1px 4px #0003;font-weight:600}.teintes{display:flex;gap:9px}.teintes button{width:24px;height:24px;border-radius:50%}.teintes .on{outline:2px solid var(--ink);outline-offset:2px}.lst>button{text-align:start}
 .coche{margin-inline-start:auto}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:.01s!important}}
