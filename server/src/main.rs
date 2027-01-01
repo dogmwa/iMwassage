@@ -1,12 +1,15 @@
+mod accounts;
 mod auth;
 mod import;
+mod mail;
 mod store;
 mod sync;
 mod view;
 
+use accounts::Me;
 use anyhow::Context;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path as Param, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -19,6 +22,7 @@ use imessage_database::rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -28,11 +32,13 @@ use tower::ServiceExt;
 
 struct App {
     dir: PathBuf,
-    db: Mutex<Connection>,
-    /// Pairing code: value, end of validity, tries left.
-    pairing: Mutex<Option<(String, i64, u8)>>,
-    /// Failed sign-ins: count, and when the last one happened.
-    failures: Mutex<(u32, i64)>,
+    accounts: Arc<Mutex<Connection>>,
+    /// One archive per account, opened when needed.
+    archives: Mutex<HashMap<i64, Arc<Mutex<Connection>>>>,
+    /// Pairing codes: account, and end of validity.
+    pairing: Mutex<HashMap<String, (i64, i64)>>,
+    /// Failed attempts for each name: count, and when the last one happened.
+    failures: Mutex<HashMap<String, (u32, i64)>>,
     importing: tokio::sync::Mutex<()>,
 }
 type Shared = State<Arc<App>>;
@@ -58,26 +64,74 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Runs database work away from the async threads.
+async fn work<T: Send + 'static>(db: Arc<Mutex<Connection>>, f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static) -> Result<T, Fail> {
+    Ok(tokio::task::spawn_blocking(move || f(&mut db.lock().unwrap_or_else(|e| e.into_inner()))).await??)
+}
+
 impl App {
-    /// Runs database work away from the async threads.
-    async fn with<T: Send + 'static>(
-        self: &Arc<Self>,
-        f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
-    ) -> Result<T, Fail> {
-        let app = self.clone();
-        Ok(tokio::task::spawn_blocking(move || f(&mut app.db.lock().unwrap_or_else(|e| e.into_inner()))).await??)
+    async fn with<T: Send + 'static>(&self, f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static) -> Result<T, Fail> {
+        work(self.accounts.clone(), f).await
     }
-    fn blocked(&self) -> bool {
+    fn home(&self, user: i64) -> PathBuf {
+        accounts::folder(&self.dir, user)
+    }
+    /// The archive of this account, and of no one else.
+    async fn mine<T: Send + 'static>(&self, me: &Me, f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static) -> Result<T, Fail> {
+        let db = {
+            let mut all = self.archives.lock().unwrap();
+            match all.get(&me.user) {
+                Some(db) => db.clone(),
+                None => {
+                    std::fs::create_dir_all(self.home(me.user).join("inbox"))?;
+                    let db = Arc::new(Mutex::new(store::open(&self.home(me.user).join("archive.db"))?));
+                    all.insert(me.user, db.clone());
+                    db
+                }
+            }
+        };
+        work(db, f).await
+    }
+    /// Too many wrong answers for this name lately. The last entry counts everyone together.
+    fn blocked(&self, who: &str) -> bool {
         let f = self.failures.lock().unwrap();
-        f.0 >= 8 && now() - f.1 < 60
+        let over = |k: &str, max: u32| f.get(k).is_some_and(|(n, at)| *n >= max && now() - at < 60);
+        over(&who.to_lowercase(), 8) || over("\n", 100)
     }
-    fn failed(&self, wrong: bool) {
+    fn failed(&self, who: &str, wrong: bool) {
         let mut f = self.failures.lock().unwrap();
-        *f = if wrong { (if now() - f.1 > 600 { 1 } else { f.0 + 1 }, now()) } else { (0, 0) };
+        f.retain(|_, (_, at)| now() - *at < 600);
+        if !wrong {
+            f.remove(&who.to_lowercase());
+            return;
+        }
+        for k in [who.to_lowercase().chars().take(80).collect::<String>(), "\n".into()] {
+            let e = f.entry(k).or_insert((0, 0));
+            *e = (e.0 + 1, now());
+        }
     }
-    fn file(&self, guid: &str, kind: &str) -> PathBuf {
+    fn file(&self, user: i64, guid: &str, kind: &str) -> PathBuf {
         let end = guid.get(guid.len().saturating_sub(2)..).unwrap_or("x").to_lowercase();
-        self.dir.join("files").join(end).join(format!("{guid}.{kind}"))
+        self.home(user).join("files").join(end).join(format!("{guid}.{kind}"))
+    }
+    /// The last copy sent by this Mac, and where its blocks wait.
+    fn copy(&self, me: &Me) -> (PathBuf, PathBuf) {
+        let home = self.home(me.user);
+        (home.join(format!("chat-{}.db", me.device)), home.join("inbox"))
+    }
+    async fn mail(&self) -> Result<Option<mail::Settings>, Fail> {
+        self.with(|db| Ok(store::get(db, "mail")?.and_then(|m| serde_json::from_str(&m).ok()))).await
+    }
+    /// Sends without making anyone wait. Problems go to the log.
+    async fn write(&self, to: Option<String>, lang: String, letter: mail::Letter) -> Result<(), Fail> {
+        if let (Some(m), Some(to)) = (self.mail().await?, to) {
+            tokio::spawn(async move {
+                if let Err(e) = m.send(&to, &lang, &letter).await {
+                    eprintln!("mail: {e:#}");
+                }
+            });
+        }
+        Ok(())
     }
 }
 
@@ -87,21 +141,27 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 
 // --- doors: one for browsers, one for Macs
 
-async fn browser(State(app): Shared, req: Request, next: Next) -> Reply<Response> {
+async fn browser(State(app): Shared, mut req: Request, next: Next) -> Reply<Response> {
     let Some(token) = cookie(req.headers()).map(String::from) else { return no(StatusCode::UNAUTHORIZED, "sign-in") };
-    if !app.with(move |db| Ok(auth::valid(db, "sessions", &token, now()))).await? {
+    let Some(me) = app.with(move |db| accounts::who(db, "sessions", &token, now())).await? else {
         return no(StatusCode::UNAUTHORIZED, "sign-in");
-    }
+    };
+    req.extensions_mut().insert(me);
     Ok(next.run(req).await)
 }
 
-async fn mac(State(app): Shared, req: Request, next: Next) -> Reply<Response> {
+async fn mac(State(app): Shared, mut req: Request, next: Next) -> Reply<Response> {
     let token = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(String::from));
     let Some(token) = token else { return no(StatusCode::UNAUTHORIZED, "pair") };
-    if !app.with(move |db| Ok(auth::valid(db, "devices", &token, now()))).await? {
+    let Some(me) = app.with(move |db| accounts::who(db, "devices", &token, now())).await? else {
         return no(StatusCode::UNAUTHORIZED, "pair");
-    }
+    };
+    req.extensions_mut().insert(me);
     Ok(next.run(req).await)
+}
+
+async fn admin(Extension(me): Extension<Me>, req: Request, next: Next) -> Reply<Response> {
+    if me.admin { Ok(next.run(req).await) } else { no(StatusCode::FORBIDDEN, "admin") }
 }
 
 /// A page from another site must not be able to act here, and the page itself loads nothing from elsewhere.
@@ -132,59 +192,303 @@ fn signed_in(token: &str, headers: &HeaderMap) -> Response {
     ([(header::SET_COOKIE, c)], Json(json!({"ok": true}))).into_response()
 }
 
+/// What the sign-in page needs to know. `one` means a single account: no name to ask for.
 async fn hello(State(app): Shared, headers: HeaderMap) -> Reply {
     let token = cookie(&headers).map(String::from);
-    let (ready, signed) = app
-        .with(move |db| Ok((store::get(db, "password")?.is_some(), token.is_some_and(|t| auth::valid(db, "sessions", &t, now())))))
+    let (n, signed, mail) = app
+        .with(move |db| {
+            let signed = match token {
+                Some(t) => accounts::who(db, "sessions", &t, now())?.is_some(),
+                None => false,
+            };
+            Ok((accounts::count(db)?, signed, store::get(db, "mail")?.is_some()))
+        })
         .await?;
-    Ok(Json(json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": ready, "signed": signed})))
+    Ok(Json(json!({"app": "imwassage", "version": env!("CARGO_PKG_VERSION"), "ready": n > 0, "one": n == 1, "signed": signed, "mail": mail})))
 }
 
 #[derive(Deserialize)]
 struct Login {
+    #[serde(default)]
+    name: String,
     password: String,
-    code: Option<String>,
 }
-
-/// First visit: the code printed by the server proves that you own it.
-async fn setup(State(app): Shared, headers: HeaderMap, Json(l): Json<Login>) -> Reply<Response> {
-    if app.blocked() {
+async fn login(State(app): Shared, headers: HeaderMap, Json(l): Json<Login>) -> Reply<Response> {
+    if app.blocked(&l.name) {
         return no(StatusCode::TOO_MANY_REQUESTS, "wait");
     }
-    if l.password.chars().count() < 8 {
-        return no(StatusCode::BAD_REQUEST, "short");
+    let name = l.name.clone();
+    let found = app.with(move |db| accounts::find(db, &name)).await?;
+    let good = tokio::task::spawn_blocking(move || match found {
+        Some(u) => auth::check_password(&u.password, &l.password).then_some(u.id),
+        None => {
+            // same time as a real check, so that names cannot be guessed
+            let _ = auth::hash(&l.password);
+            None
+        }
+    })
+    .await?;
+    app.failed(&l.name, good.is_none());
+    let Some(user) = good else { return no(StatusCode::FORBIDDEN, "password") };
+    let token = app.with(move |db| accounts::open_session(db, user, now())).await?;
+    Ok(signed_in(&token, &headers))
+}
+
+#[derive(Deserialize)]
+struct Join {
+    ticket: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    lang: String,
+}
+fn email(typed: &str) -> Result<Option<String>, Fail> {
+    match typed.trim() {
+        "" => Ok(None),
+        t if t.parse::<lettre::Address>().is_ok() => Ok(Some(t.into())),
+        _ => Err(Fail(StatusCode::BAD_REQUEST, "email".into())),
     }
-    let code = auth::clean_code(l.code.as_deref().unwrap_or(""));
-    let done = app
+}
+
+/// What a link or a code is for: a new account, or a new password for the one it names.
+async fn ticket(State(app): Shared, Json(j): Json<Join>) -> Reply {
+    if app.blocked("\t") {
+        return no(StatusCode::TOO_MANY_REQUESTS, "wait");
+    }
+    let found = app
         .with(move |db| {
-            let expected = store::get(db, "setup")?.unwrap_or_default();
-            if store::get(db, "password")?.is_some() || expected.is_empty() || !auth::same(&expected, &code) {
-                return Ok(None);
-            }
-            auth::set_password(db, &l.password)?;
-            db.execute("DELETE FROM meta WHERE key='setup'", [])?;
-            Ok(Some(auth::open_session(db, now())?))
+            Ok(match accounts::read_ticket(db, &j.ticket, now())? {
+                Some((Some(id), _)) => accounts::by_id(db, id)?.map(|u| json!({"name": u.name, "new": false})),
+                Some((None, email)) => Some(json!({"email": email, "new": true})),
+                None => None,
+            })
         })
         .await?;
-    app.failed(done.is_none());
+    app.failed("\t", found.is_none());
+    found.map(Json).map_or_else(|| no(StatusCode::FORBIDDEN, "ticket"), Ok)
+}
+
+/// Uses it.
+async fn join(State(app): Shared, headers: HeaderMap, Json(j): Json<Join>) -> Reply<Response> {
+    if app.blocked("\t") {
+        return no(StatusCode::TOO_MANY_REQUESTS, "wait");
+    }
+    if j.password.chars().count() < 8 {
+        return no(StatusCode::BAD_REQUEST, "short");
+    }
+    let mail = email(&j.email)?;
+    let done = app
+        .with(move |db| {
+            let Some((user, _)) = accounts::read_ticket(db, &j.ticket, now())? else { return Ok(Err("ticket")) };
+            let tx = db.transaction()?;
+            let id = match user {
+                Some(id) => {
+                    accounts::set_password(&tx, id, &j.password, "")?;
+                    id
+                }
+                None => {
+                    if !accounts::good_name(j.name.trim()) {
+                        return Ok(Err("name"));
+                    }
+                    if accounts::taken(&tx, j.name.trim(), mail.as_deref(), 0)? {
+                        return Ok(Err("taken"));
+                    }
+                    accounts::add(&tx, j.name.trim(), mail.as_deref(), &j.password, if j.lang == "fr" { "fr" } else { "en" }, now())?
+                }
+            };
+            accounts::use_ticket(&tx, &j.ticket)?;
+            let token = accounts::open_session(&tx, id, now())?;
+            tx.commit()?;
+            Ok(Ok(token))
+        })
+        .await?;
+    app.failed("\t", matches!(done, Err("ticket")));
     match done {
-        Some(t) => Ok(signed_in(&t, &headers)),
-        None => no(StatusCode::FORBIDDEN, "code"),
+        Ok(t) => Ok(signed_in(&t, &headers)),
+        Err(why) => no(StatusCode::FORBIDDEN, why),
     }
 }
 
-async fn login(State(app): Shared, headers: HeaderMap, Json(l): Json<Login>) -> Reply<Response> {
-    if app.blocked() {
+/// Always the same answer, whether the account exists or not.
+async fn forgot(State(app): Shared, Json(l): Json<HashMap<String, String>>) -> Reply {
+    let who = l.get("name").cloned().unwrap_or_default();
+    let key = format!("\u{b}{who}");
+    if app.blocked("\r") || app.failures.lock().unwrap().contains_key(&key.to_lowercase()) {
         return no(StatusCode::TOO_MANY_REQUESTS, "wait");
     }
-    let hash = app.with(|db| store::get(db, "password")).await?.unwrap_or_default();
-    let good = tokio::task::spawn_blocking(move || auth::check_password(&hash, &l.password)).await?;
-    app.failed(!good);
-    if !good {
-        return no(StatusCode::FORBIDDEN, "password");
+    app.failures.lock().unwrap().insert(key.to_lowercase(), (1, now()));
+    app.failed("\r", true);
+    let Some(mail) = app.mail().await? else { return no(StatusCode::BAD_REQUEST, "mail") };
+    let secret = auth::token();
+    let link = format!("{}/#ticket={secret}", mail.url);
+    let found = app
+        .with(move |db| {
+            let Some(u) = accounts::find(db, &who)?.filter(|u| u.email.is_some()) else { return Ok(None) };
+            accounts::ticket(db, &secret, Some(u.id), None, now() + 3600)?;
+            Ok(Some((u.email, u.lang)))
+        })
+        .await?;
+    if let Some((to, lang)) = found {
+        app.write(to, lang, mail::Letter::Password(link)).await?;
     }
-    let token = app.with(|db| auth::open_session(db, now())).await?;
-    Ok(signed_in(&token, &headers))
+    Ok(Json(json!({"ok": true})))
+}
+
+// --- my account
+
+#[derive(Deserialize)]
+struct Account {
+    name: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+    lang: Option<String>,
+    #[serde(default)]
+    current: String,
+}
+/// The language follows alone; anything else asks for the current password.
+async fn account(State(app): Shared, Extension(me): Extension<Me>, headers: HeaderMap, Json(a): Json<Account>) -> Reply {
+    if let Some(lang) = a.lang.filter(|l| ["fr", "en"].contains(&l.as_str())) {
+        app.with(move |db| Ok(db.execute("UPDATE users SET lang=?2 WHERE id=?1", params![me.user, lang])?)).await?;
+    }
+    if a.name.is_none() && a.email.is_none() && a.password.is_none() {
+        return Ok(Json(json!({"ok": true})));
+    }
+    let key = format!("\u{c}{}", me.user);
+    if app.blocked(&key) {
+        return no(StatusCode::TOO_MANY_REQUESTS, "wait");
+    }
+    if a.password.as_ref().is_some_and(|p| p.chars().count() < 8) {
+        return no(StatusCode::BAD_REQUEST, "short");
+    }
+    let mail = a.email.as_deref().map(email).transpose()?;
+    let keep = cookie(&headers).unwrap_or("").to_string();
+    let why = app
+        .with(move |db| {
+            let Some(u) = accounts::by_id(db, me.user)? else { return Ok("sign-in") };
+            if !auth::check_password(&u.password, &a.current) {
+                return Ok("password");
+            }
+            let (name, mail) = (a.name.map_or(u.name, |n| n.trim().to_string()), mail.unwrap_or(u.email));
+            if !accounts::good_name(&name) {
+                return Ok("name");
+            }
+            if accounts::taken(db, &name, mail.as_deref(), me.user)? {
+                return Ok("taken");
+            }
+            db.execute("UPDATE users SET name=?2,email=?3 WHERE id=?1", params![me.user, name, mail])?;
+            if let Some(p) = a.password {
+                accounts::set_password(db, me.user, &p, &keep)?;
+            }
+            Ok("")
+        })
+        .await?;
+    app.failed(&key, why == "password");
+    if why.is_empty() { Ok(Json(json!({"ok": true}))) } else { no(StatusCode::FORBIDDEN, why) }
+}
+
+// --- for the administrator: people and mail. Never their messages.
+
+async fn people(State(app): Shared) -> Reply {
+    let list = app
+        .with(|db| {
+            Ok(db
+                .prepare("SELECT id,name,email,admin,created,(SELECT count(*) FROM devices WHERE user=users.id),(SELECT max(seen) FROM devices WHERE user=users.id) FROM users ORDER BY id")?
+                .query_map([], |r| {
+                    Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "email": r.get::<_, Option<String>>(2)?, "admin": r.get::<_, bool>(3)?,
+                        "created": r.get::<_, i64>(4)?, "macs": r.get::<_, i64>(5)?, "seen": r.get::<_, Option<i64>>(6)?}))
+                })?
+                .collect::<Result<Vec<Value>, _>>()?)
+        })
+        .await?;
+    Ok(Json(Value::Array(list)))
+}
+
+/// Gives the link, and sends it too when there is an address and a mail server.
+async fn invite(State(app): Shared, Extension(me): Extension<Me>, Json(l): Json<HashMap<String, String>>) -> Reply {
+    let to = email(l.get("email").map_or("", |e| e))?;
+    let (secret, mail) = (auth::token(), app.mail().await?);
+    let link = format!("/#ticket={secret}");
+    let (to2, sent) = (to.clone(), to.is_some() && mail.is_some());
+    let lang = app
+        .with(move |db| {
+            accounts::ticket(db, &secret, None, to2.as_deref(), now() + 7 * 86400)?;
+            Ok(accounts::by_id(db, me.user)?.map_or("en".into(), |u| u.lang))
+        })
+        .await?;
+    if let Some(m) = mail {
+        app.write(to, lang, mail::Letter::Invitation(m.url + &link)).await?;
+    }
+    Ok(Json(json!({"link": link, "sent": sent})))
+}
+
+async fn reset(State(app): Shared, Param(id): Param<i64>) -> Reply {
+    let secret = auth::token();
+    let link = format!("/#ticket={secret}");
+    let known = app
+        .with(move |db| {
+            let known = accounts::by_id(db, id)?.is_some();
+            if known {
+                accounts::ticket(db, &secret, Some(id), None, now() + 86400)?;
+            }
+            Ok(known)
+        })
+        .await?;
+    if known { Ok(Json(json!({"link": link}))) } else { no(StatusCode::NOT_FOUND, "account") }
+}
+
+/// Removes the account with everything it had sent.
+async fn remove(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<i64>) -> Reply {
+    if id == me.user {
+        return no(StatusCode::BAD_REQUEST, "self");
+    }
+    let _no_import = app.importing.lock().await;
+    app.with(move |db| Ok(db.execute("DELETE FROM users WHERE id=?1", [id])?)).await?;
+    app.pairing.lock().unwrap().retain(|_, (u, _)| *u != id);
+    app.archives.lock().unwrap().remove(&id);
+    let home = app.home(id);
+    if home.exists() {
+        tokio::fs::remove_dir_all(home).await?;
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The password stays here: the page only learns that there is one.
+async fn mail_get(State(app): Shared) -> Reply {
+    Ok(Json(match app.mail().await? {
+        Some(m) => {
+            let set = !m.password.is_empty();
+            json!({"host": m.host, "port": m.port, "security": m.security, "user": m.user, "password": set, "from": m.from, "url": m.url})
+        }
+        None => Value::Null,
+    }))
+}
+
+/// Keeps the settings only if a test letter leaves. No host: no more mail.
+async fn mail_set(State(app): Shared, Extension(me): Extension<Me>, Json(v): Json<Value>) -> Reply {
+    if v["host"].as_str().unwrap_or("").trim().is_empty() {
+        app.with(|db| Ok(db.execute("DELETE FROM meta WHERE key='mail'", [])?)).await?;
+        return Ok(Json(json!({"ok": true})));
+    }
+    let Ok(mut m) = serde_json::from_value::<mail::Settings>(v) else { return no(StatusCode::BAD_REQUEST, "fields") };
+    if let Err(e) = m.check() {
+        return Err(Fail(StatusCode::BAD_REQUEST, format!("fields: {e}")));
+    }
+    if m.password.is_empty() && !m.user.is_empty() {
+        // never send a known password to another server
+        m.password = app.mail().await?.filter(|o| o.host == m.host && o.user == m.user).map(|o| o.password).unwrap_or_default();
+    }
+    let Some(u) = app.with(move |db| accounts::by_id(db, me.user)).await? else { return no(StatusCode::UNAUTHORIZED, "sign-in") };
+    let Some(to) = u.email else { return no(StatusCode::BAD_REQUEST, "no-email") };
+    if let Err(e) = m.send(&to, &u.lang, &mail::Letter::Test).await {
+        return Err(Fail(StatusCode::BAD_REQUEST, format!("smtp: {e:#}")));
+    }
+    let text = serde_json::to_string(&m)?;
+    app.with(move |db| store::set(db, "mail", &text)).await?;
+    Ok(Json(json!({"ok": true, "to": to})))
 }
 
 async fn logout(State(app): Shared, headers: HeaderMap) -> Reply {
@@ -196,26 +500,32 @@ async fn logout(State(app): Shared, headers: HeaderMap) -> Reply {
 
 // --- reading
 
-async fn status(State(app): Shared) -> Reply {
-    Ok(Json(
-        app.with(|db| {
-            let n = |k: &str| anyhow::Ok(store::get(db, k)?.and_then(|v| v.parse::<i64>().ok()));
+async fn status(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
+    let id = me.user;
+    let (who, devices) = app
+        .with(move |db| {
             let devices: Vec<Value> = db
-                .prepare("SELECT hash,name,created,seen FROM devices ORDER BY created")?
-                .query_map([], |r| {
+                .prepare("SELECT hash,name,created,seen FROM devices WHERE user=?1 ORDER BY created")?
+                .query_map([id], |r| {
                     let hash: String = r.get(0)?;
                     Ok(json!({"id": &hash[..16], "name": r.get::<_, String>(1)?, "created": r.get::<_, i64>(2)?, "seen": r.get::<_, i64>(3)?}))
                 })?
                 .collect::<Result<_, _>>()?;
-            Ok(json!({"change": n("version")?.unwrap_or(0), "imported": n("imported")?, "devices": devices,
+            Ok((accounts::by_id(db, id)?.map(|u| json!({"name": u.name, "email": u.email, "admin": u.admin})), devices))
+        })
+        .await?;
+    Ok(Json(
+        app.mine(&me, move |db| {
+            let n = |k: &str| anyhow::Ok(store::get(db, k)?.and_then(|v| v.parse::<i64>().ok()));
+            Ok(json!({"change": n("version")?.unwrap_or(0), "imported": n("imported")?, "me": who, "devices": devices,
                 "photos": store::get(db, "photos")?.as_deref() != Some("0"), "videos": store::get(db, "videos")?.as_deref() != Some("0")}))
         })
         .await?,
     ))
 }
 
-async fn options(State(app): Shared, Json(o): Json<std::collections::HashMap<String, bool>>) -> Reply {
-    app.with(move |db| {
+async fn options(State(app): Shared, Extension(me): Extension<Me>, Json(o): Json<HashMap<String, bool>>) -> Reply {
+    app.mine(&me, move |db| {
         for (k, v) in o.iter().filter(|(k, _)| ["photos", "videos"].contains(&k.as_str())) {
             store::set(db, k, if *v { "1" } else { "0" })?;
         }
@@ -225,12 +535,12 @@ async fn options(State(app): Shared, Json(o): Json<std::collections::HashMap<Str
     Ok(Json(json!({"ok": true})))
 }
 
-async fn conversations(State(app): Shared) -> Reply {
-    Ok(Json(app.with(|db| view::conversations(db, &view::Book::load(db)?)).await?))
+async fn conversations(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
+    Ok(Json(app.mine(&me, |db| view::conversations(db, &view::Book::load(db)?)).await?))
 }
 
-async fn messages(State(app): Shared, Param(id): Param<i64>, Query(p): Query<view::Page>) -> Reply {
-    let found = app.with(move |db| view::messages(db, &view::Book::load(db)?, id, &p)).await?;
+async fn messages(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<i64>, Query(p): Query<view::Page>) -> Reply {
+    let found = app.mine(&me, move |db| view::messages(db, &view::Book::load(db)?, id, &p)).await?;
     found.map(Json).map_or_else(|| no(StatusCode::NOT_FOUND, "conversation"), Ok)
 }
 
@@ -238,20 +548,20 @@ async fn messages(State(app): Shared, Param(id): Param<i64>, Query(p): Query<vie
 struct Words {
     q: String,
 }
-async fn search(State(app): Shared, Query(w): Query<Words>) -> Reply {
+async fn search(State(app): Shared, Extension(me): Extension<Me>, Query(w): Query<Words>) -> Reply {
     if w.q.trim().is_empty() {
         return Ok(Json(json!({})));
     }
-    Ok(Json(app.with(move |db| view::search(db, &view::Book::load(db)?, w.q.trim())).await?))
+    Ok(Json(app.mine(&me, move |db| view::search(db, &view::Book::load(db)?, w.q.trim())).await?))
 }
 
 #[derive(Deserialize)]
 struct Look {
     background: Option<String>,
 }
-async fn look(State(app): Shared, Param(id): Param<i64>, Json(l): Json<Look>) -> Reply {
+async fn look(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<i64>, Json(l): Json<Look>) -> Reply {
     let b = l.background.filter(|b| ["aurore", "ciel", "eau", "couleur", "photo"].contains(&b.as_str()));
-    app.with(move |db| {
+    app.mine(&me, move |db| {
         match b {
             Some(b) => db.execute("INSERT OR REPLACE INTO looks VALUES(?1,?2)", params![id, b])?,
             None => db.execute("DELETE FROM looks WHERE chat=?1", [id])?,
@@ -263,7 +573,7 @@ async fn look(State(app): Shared, Param(id): Param<i64>, Json(l): Json<Look>) ->
 }
 
 /// A picture of your own behind a conversation.
-async fn look_photo(State(app): Shared, Param(id): Param<i64>, body: axum::body::Bytes) -> Reply {
+async fn look_photo(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<i64>, body: axum::body::Bytes) -> Reply {
     let mime = match body.get(..12) {
         Some([0xFF, 0xD8, ..]) => "image/jpeg",
         Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
@@ -271,10 +581,10 @@ async fn look_photo(State(app): Shared, Param(id): Param<i64>, body: axum::body:
         _ => return no(StatusCode::BAD_REQUEST, "image"),
     };
     let guid = format!("look-{id}");
-    let path = app.file(&guid, "original");
+    let path = app.file(me.user, &guid, "original");
     tokio::fs::create_dir_all(path.parent().context("folder")?).await?;
     tokio::fs::write(path, &body).await?;
-    app.with(move |db| {
+    app.mine(&me, move |db| {
         db.execute("INSERT OR REPLACE INTO files(guid,mime,size,sticker,have) VALUES(?1,?2,?3,0,1)", params![guid, mime, body.len() as i64])?;
         Ok(db.execute("INSERT OR REPLACE INTO looks VALUES(?1,'photo')", [id])?)
     })
@@ -282,8 +592,8 @@ async fn look_photo(State(app): Shared, Param(id): Param<i64>, body: axum::body:
     Ok(Json(json!({"ok": true})))
 }
 
-async fn portrait(State(app): Shared, Param(id): Param<String>) -> Reply<Response> {
-    let photo: Option<Vec<u8>> = app.with(move |db| Ok(db.query_row("SELECT photo FROM contacts WHERE id=?1", [id], |r| r.get(0)).unwrap_or(None))).await?;
+async fn portrait(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<String>) -> Reply<Response> {
+    let photo: Option<Vec<u8>> = app.mine(&me, move |db| Ok(db.query_row("SELECT photo FROM contacts WHERE id=?1", [id], |r| r.get(0)).unwrap_or(None))).await?;
     match photo {
         Some(p) => Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], p).into_response()),
         None => no(StatusCode::NOT_FOUND, "photo"),
@@ -300,17 +610,17 @@ fn shown(mime: &str) -> bool {
     )
 }
 
-async fn file(State(app): Shared, Param((guid, kind)): Param<(String, String)>, req: Request) -> Reply<Response> {
+async fn file(State(app): Shared, Extension(me): Extension<Me>, Param((guid, kind)): Param<(String, String)>, req: Request) -> Reply<Response> {
     if !sync::is_guid(&guid) || !["original", "preview"].contains(&kind.as_str()) {
         return no(StatusCode::NOT_FOUND, "file");
     }
     let id = guid.clone();
     let row: Option<(Option<String>, Option<String>, Option<String>)> = app
-        .with(move |db| Ok(db.query_row("SELECT name,mime,preview FROM files WHERE guid=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()))
+        .mine(&me, move |db| Ok(db.query_row("SELECT name,mime,preview FROM files WHERE guid=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()))
         .await?;
     let Some((name, mime, preview)) = row else { return no(StatusCode::NOT_FOUND, "file") };
     let mime = if kind == "preview" { preview } else { mime }.unwrap_or_else(|| "application/octet-stream".into());
-    let path = app.file(&guid, &kind);
+    let path = app.file(me.user, &guid, &kind);
     if !path.exists() {
         return no(StatusCode::NOT_FOUND, "file");
     }
@@ -326,9 +636,11 @@ async fn file(State(app): Shared, Param((guid, kind)): Param<(String, String)>, 
 
 // --- pairing
 
-async fn pairing(State(app): Shared) -> Reply {
+async fn pairing(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
     let code = auth::code();
-    *app.pairing.lock().unwrap() = Some((code.clone(), now() + 600, 6));
+    let mut all = app.pairing.lock().unwrap();
+    all.retain(|_, (user, end)| *user != me.user && *end > now());
+    all.insert(code.clone(), (me.user, now() + 600));
     Ok(Json(json!({"code": format!("{}-{}", &code[..4], &code[4..]), "seconds": 600})))
 }
 
@@ -337,70 +649,79 @@ struct Pair {
     code: String,
     name: String,
 }
+/// The Mac goes to the account that showed the code.
 async fn pair(State(app): Shared, Json(p): Json<Pair>) -> Reply {
-    let good = {
-        let mut slot = app.pairing.lock().unwrap();
-        match slot.as_mut() {
-            Some((code, end, tries)) if *end > now() && *tries > 0 => {
-                *tries -= 1;
-                auth::same(code, &auth::clean_code(&p.code))
-            }
-            _ => false,
-        }
-        .then(|| slot.take())
-        .is_some()
-    };
-    if !good {
-        return no(StatusCode::FORBIDDEN, "code");
+    if app.blocked("\0") {
+        return no(StatusCode::TOO_MANY_REQUESTS, "wait");
     }
-    let token = auth::token();
-    let (hash, name) = (auth::digest(&token), p.name.chars().take(80).collect::<String>());
-    app.with(move |db| Ok(db.execute("INSERT INTO devices VALUES(?1,?2,?3,?3)", params![hash, name, now()])?)).await?;
+    let found = app.pairing.lock().unwrap().remove(&auth::clean_code(&p.code)).filter(|(_, end)| *end > now());
+    app.failed("\0", found.is_none());
+    let Some((user, _)) = found else { return no(StatusCode::FORBIDDEN, "code") };
+    let (token, name) = (auth::token(), p.name.chars().filter(|c| !c.is_control()).take(80).collect::<String>());
+    let (hash, label) = (auth::digest(&token), name.clone());
+    let owner = app
+        .with(move |db| {
+            db.execute("INSERT INTO devices VALUES(?1,?2,?3,?4,?4)", params![hash, user, label, now()])?;
+            accounts::by_id(db, user)
+        })
+        .await?;
+    if let Some(u) = owner {
+        app.write(u.email, u.lang, mail::Letter::Mac(name)).await?;
+    }
     Ok(Json(json!({"token": token})))
 }
 
-async fn unpair(State(app): Shared, Param(id): Param<String>) -> Reply {
-    if id.len() != 16 {
+/// Its messages stay. Only the link with the Mac is cut.
+async fn unpair(State(app): Shared, Extension(me): Extension<Me>, Param(id): Param<String>) -> Reply {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return no(StatusCode::BAD_REQUEST, "device");
     }
-    app.with(move |db| Ok(db.execute("DELETE FROM devices WHERE substr(hash,1,16)=?1", [id])?)).await?;
+    let (user, device) = (me.user, id.clone());
+    if app.with(move |db| Ok(db.execute("DELETE FROM devices WHERE user=?1 AND substr(hash,1,16)=?2", params![user, device])?)).await? > 0 {
+        let gone = Me { device: id.clone(), ..me };
+        app.mine(&gone, move |db| Ok(db.execute("DELETE FROM present WHERE device=?1", [id])?)).await?;
+        let _ = tokio::fs::remove_file(app.copy(&gone).0).await;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
 // --- what the Mac sends
 
-async fn manifest(State(app): Shared, Json(m): Json<sync::Manifest>) -> Reply {
+async fn manifest(State(app): Shared, Extension(me): Extension<Me>, Json(m): Json<sync::Manifest>) -> Reply {
     if m.check().is_err() {
         return no(StatusCode::BAD_REQUEST, "manifest");
     }
-    let (current, inbox) = (app.dir.join("chat.db"), app.dir.join("inbox"));
+    let (current, inbox) = app.copy(&me);
+    tokio::fs::create_dir_all(&inbox).await?;
     let missing = tokio::task::spawn_blocking(move || m.missing(&current, &inbox).into_iter().cloned().collect::<Vec<_>>()).await?;
     Ok(Json(json!({"missing": missing})))
 }
 
-async fn block(State(app): Shared, Param(hash): Param<String>, body: axum::body::Bytes) -> Reply {
+async fn block(State(app): Shared, Extension(me): Extension<Me>, Param(hash): Param<String>, body: axum::body::Bytes) -> Reply {
     use sha2::Digest;
     if !sync::is_hash(&hash) || body.len() > sync::BLOCK || auth::hex(&sha2::Sha256::digest(&body)) != hash {
         return no(StatusCode::BAD_REQUEST, "block");
     }
-    let inbox = app.dir.join("inbox");
+    let inbox = app.home(me.user).join("inbox");
     tokio::fs::write(inbox.join(format!("{hash}.part")), &body).await?;
     tokio::fs::rename(inbox.join(format!("{hash}.part")), inbox.join(hash)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn commit(State(app): Shared, Json(m): Json<sync::Manifest>) -> Reply {
+async fn commit(State(app): Shared, Extension(me): Extension<Me>, Json(m): Json<sync::Manifest>) -> Reply {
     if m.check().is_err() {
         return no(StatusCode::BAD_REQUEST, "manifest");
     }
     let _one = app.importing.lock().await;
-    let a = app.clone();
+    let ((current, inbox), device) = (app.copy(&me), me.device.clone());
     let report = app
-        .with(move |db| {
-            let (current, inbox) = (a.dir.join("chat.db"), a.dir.join("inbox"));
+        .mine(&me, move |db| {
             let new = m.assemble(&current, &inbox)?;
-            let report = import::run(&new, db, now()).context("import")?;
+            let report = import::run(&new, db, &device, now()).context("import")?;
             std::fs::rename(&new, &current)?;
+            for end in ["new-wal", "new-shm"] {
+                let _ = std::fs::remove_file(current.with_extension(end));
+            }
             for f in std::fs::read_dir(&inbox)?.flatten() {
                 let _ = std::fs::remove_file(f.path());
             }
@@ -412,9 +733,9 @@ async fn commit(State(app): Shared, Json(m): Json<sync::Manifest>) -> Reply {
 }
 
 /// Files we still want. The Mac checks by itself that each path is inside its Messages folder.
-async fn wanted(State(app): Shared) -> Reply {
+async fn wanted(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
     Ok(Json(
-        app.with(|db| {
+        app.mine(&me, |db| {
             let keep = |k: &str| anyhow::Ok(store::get(db, k)?.as_deref() != Some("0"));
             let (photos, videos) = (keep("photos")?, keep("videos")?);
             let rows: Vec<Value> = db
@@ -433,13 +754,13 @@ async fn wanted(State(app): Shared) -> Reply {
 }
 
 /// The preview comes first with its measures, the original last: only then is the file complete.
-async fn receive(State(app): Shared, Param((guid, kind)): Param<(String, String)>, headers: HeaderMap, body: Body) -> Reply {
+async fn receive(State(app): Shared, Extension(me): Extension<Me>, Param((guid, kind)): Param<(String, String)>, headers: HeaderMap, body: Body) -> Reply {
     if !sync::is_guid(&guid) || !["original", "preview"].contains(&kind.as_str()) {
         return no(StatusCode::BAD_REQUEST, "file");
     }
     let text = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(String::from);
     let length: Option<u64> = text("content-length").and_then(|v| v.parse().ok());
-    let path = app.file(&guid, &kind);
+    let path = app.file(me.user, &guid, &kind);
     tokio::fs::create_dir_all(path.parent().context("folder")?).await?;
     let part = path.with_extension(format!("{kind}.part"));
     let mut out = tokio::fs::File::create(&part).await?;
@@ -458,7 +779,7 @@ async fn receive(State(app): Shared, Param((guid, kind)): Param<(String, String)
     let number = |k: &str| text(k).and_then(|v| v.parse::<f64>().ok());
     let (w, h, seconds, bars) = (number("x-width"), number("x-height"), number("x-seconds"), text("x-bars").filter(|b| b.len() < 400));
     let mime = text("content-type").filter(|m| shown(m));
-    app.with(move |db| {
+    app.mine(&me, move |db| {
         let n = db.execute(
             "UPDATE files SET width=coalesce(?2,width),height=coalesce(?3,height),seconds=coalesce(?4,seconds),bars=coalesce(?5,bars),
              preview=CASE WHEN ?6 THEN ?7 ELSE preview END, mime=CASE WHEN ?6 THEN mime ELSE coalesce(mime,?7) END,
@@ -484,20 +805,24 @@ struct Person {
     /// JPEG, in base64.
     photo: Option<String>,
 }
-async fn contacts(State(app): Shared, Json(people): Json<Vec<Person>>) -> Reply {
+async fn contacts(State(app): Shared, Extension(me): Extension<Me>, Json(people): Json<Vec<Person>>) -> Reply {
     use argon2::password_hash::Encoding;
     let n = people.len();
-    app.with(move |db| {
+    let (id, device) = (me.user, me.device.clone());
+    // other Macs of this account keep theirs; those that were removed do not
+    let macs: Vec<String> = app.with(move |db| Ok(db.prepare("SELECT substr(hash,1,16) FROM devices WHERE user=?1")?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?)).await?;
+    let others = macs.into_iter().filter(|m| *m != device).collect::<Vec<_>>();
+    app.mine(&me, move |db| {
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM contacts", [])?;
+        tx.execute("DELETE FROM contacts WHERE device IS NULL OR device NOT IN (SELECT value FROM json_each(?1))", [serde_json::to_string(&others)?])?;
         for p in &people {
             let photo = p.photo.as_deref().map(|b| b.trim_end_matches('=')).and_then(|b| {
                 let mut buf = vec![0; b.len()];
                 Some(Encoding::B64.decode(b, &mut buf).ok()?.to_vec()).filter(|d| d.starts_with(&[0xFF, 0xD8]))
             });
             tx.execute(
-                "INSERT OR REPLACE INTO contacts VALUES(?1,?2,?3,?4,?5,?6)",
-                params![&auth::digest(&p.id)[..24], p.name, serde_json::to_string(&p.phones)?, serde_json::to_string(&p.emails)?, p.birthday, photo],
+                "INSERT OR REPLACE INTO contacts VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![&auth::digest(&format!("{device} {}", p.id))[..24], p.name, serde_json::to_string(&p.phones)?, serde_json::to_string(&p.emails)?, p.birthday, photo, device],
             )?;
         }
         store::bump(&tx)?;
@@ -534,33 +859,47 @@ async fn page(req: Request) -> Response {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::var("IMWASSAGE_DATA").unwrap_or_else(|_| "data".into()));
-    std::fs::create_dir_all(dir.join("inbox"))?;
-    std::fs::create_dir_all(dir.join("files"))?;
-    let db = store::open(&dir.join("archive.db"))?;
+    std::fs::create_dir_all(&dir)?;
+    let mut db = accounts::open(&dir.join("accounts.db"))?;
+    accounts::migrate(&dir, &mut db, now())?;
+    let show = |code: &str| println!("setup code: {}-{}", &code[..4], &code[4..]);
     match std::env::args().nth(1).as_deref() {
-        // forgotten password: a new setup code, and every browser is signed out
+        // forgotten password: a code to choose a new one
         Some("reset") => {
-            db.execute_batch("DELETE FROM meta WHERE key IN ('password','setup'); DELETE FROM sessions;")?;
+            let who = std::env::args().nth(2).unwrap_or_default();
+            let Some(u) = accounts::find(&db, &who)? else { anyhow::bail!("which account? use: imwassage reset <name>") };
+            let code = auth::code();
+            accounts::ticket(&db, &code, Some(u.id), None, now() + 3600)?;
+            show(&code);
+            return Ok(());
         }
         Some(other) if other != "serve" => anyhow::bail!("unknown command {other}: use serve or reset"),
         _ => {}
     }
-    if store::get(&db, "password")?.is_none() {
-        let code = match store::get(&db, "setup")? {
-            Some(c) => c,
-            None => {
-                let c = auth::code();
-                store::set(&db, "setup", &c)?;
-                c
-            }
-        };
-        println!("setup code: {}-{}", &code[..4], &code[4..]);
+    if accounts::count(&db)? == 0 {
+        let code = auth::code();
+        db.execute("DELETE FROM tickets", [])?;
+        accounts::ticket(&db, &code, None, None, now() + 30 * 86400)?;
+        show(&code);
     }
-    if std::env::args().nth(1).as_deref() == Some("reset") {
-        return Ok(());
-    }
-    let app = Arc::new(App { dir, db: Mutex::new(db), pairing: Mutex::new(None), failures: Mutex::new((0, 0)), importing: tokio::sync::Mutex::new(()) });
+    let app = Arc::new(App {
+        dir,
+        accounts: Arc::new(Mutex::new(db)),
+        archives: Mutex::default(),
+        pairing: Mutex::default(),
+        failures: Mutex::default(),
+        importing: tokio::sync::Mutex::new(()),
+    });
+    let manage = Router::new()
+        .route("/api/admin/people", get(people))
+        .route("/api/admin/people/{id}", axum::routing::delete(remove))
+        .route("/api/admin/people/{id}/reset", post(reset))
+        .route("/api/admin/invite", post(invite))
+        .route("/api/admin/mail", get(mail_get).post(mail_set))
+        .route_layer(middleware::from_fn(admin));
     let read = Router::new()
+        .merge(manage)
+        .route("/api/account", post(account))
         .route("/api/status", get(status))
         .route("/api/options", post(options))
         .route("/api/conversations", get(conversations))
@@ -584,7 +923,9 @@ async fn main() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     let router = Router::new()
         .route("/api/hello", get(hello))
-        .route("/api/setup", post(setup))
+        .route("/api/ticket", post(ticket))
+        .route("/api/join", post(join))
+        .route("/api/forgot", post(forgot))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/pair", post(pair))
