@@ -12,7 +12,15 @@ final class Engine: ObservableObject {
     @Published var trouble: String?
     /// A newer version of the app, when the server has one.
     @Published var update: String?
+    @Published var installing = false
+    /// The new version could not be put in place: it has to be done by hand.
+    @Published var byHand = !Update.possible
+    @Published var automatic = UserDefaults.standard.object(forKey: "automaticUpdates") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(automatic, forKey: "automaticUpdates") }
+    }
     var announce: ((String) -> Void)?
+    /// Is someone looking at the window? Without an answer, as on the command line, nothing is installed alone.
+    var watched: (() -> Bool)?
     @Published var canReadMessages = Messages.allowed
     @Published var canReadContacts = People.allowed
     private var stamp = "", lastFull = Date.distantPast, lastLook = Date.distantPast
@@ -53,7 +61,37 @@ final class Engine: ObservableObject {
     nonisolated static func newer(_ v: String, than mine: String = version) -> Bool {
         !v.isEmpty && v.count < 20 && v.allSatisfy { $0.isASCII && $0.isNumber || $0 == "." } && v.compare(mine, options: .numeric) == .orderedDescending
     }
-    func download() { saved.map { _ = NSWorkspace.shared.open($0.url.appendingPathComponent("app")) } }
+
+    /// Asked by someone: installs the new version, or opens the page to download it.
+    func getUpdate() {
+        guard let s = saved, !installing else { return }
+        guard !byHand else { NSWorkspace.shared.open(s.url.appendingPathComponent("app")); return }
+        Task {
+            let window = watched?() ?? false
+            task?.cancel()
+            await task?.value
+            await install(window: window)
+        }
+    }
+
+    private func install(window: Bool) async {
+        guard let s = saved, !installing else { return }
+        installing = true
+        defer { installing = false }
+        do {
+            try await Update.install(from: Server(s))
+            try await Update.restart(window: window)
+        } catch {
+            NSLog("update: %@", String(describing: error))
+            byHand = true
+        }
+    }
+
+    /// Used from the command line: the app is replaced, not opened.
+    func installOnly() async throws {
+        guard let s = saved else { throw Trouble.unpaired }
+        try await Update.install(from: Server(s))
+    }
 
     func disconnect() {
         task?.cancel()
@@ -102,14 +140,18 @@ final class Engine: ObservableObject {
 
     private func pass() async throws {
         guard let s = saved else { return }
-        let server = Server(url: s.url, token: s.token, headers: s.headers ?? [])
+        let server = Server(s)
 
         // only our own server is asked, never another site
         if Date().timeIntervalSince(lastLook) > 6 * 3600 {
             let theirs = try await server.hello()
             lastLook = Date()
             update = theirs.flatMap { Self.newer($0) ? $0 : nil }
-            if let announce, let v = update, v != saved?.told {
+            byHand = !Update.possible
+        }
+        if let v = update {
+            if automatic, !byHand, watched?() == false { await install(window: false) }
+            if byHand || !automatic, let announce, v != saved?.told {
                 announce(v)
                 remember { $0.told = v }
             }

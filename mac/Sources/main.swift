@@ -22,7 +22,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             item?.button?.image = NSImage(systemSymbolName: t == nil ? "arrow.up.message" : "exclamationmark.message", accessibilityDescription: "iMwassage")
         }
         UNUserNotificationCenter.current().delegate = self
-        engine.announce = Self.announce
+        engine.announce = { [engine] in Self.announce($0, byHand: engine.byHand) }
+        engine.watched = { [weak self] in self?.window?.isVisible == true }
         every(300) { $0.engine.start() }
         // permissions are given in System Settings: notice it without a restart
         every(2) { if $0.window?.isVisible == true { let was = $0.engine.ready; $0.engine.look(); if !was && $0.engine.ready { $0.engine.start() } } }
@@ -30,7 +31,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             // the network needs a moment after sleep
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { engine.start() }
         }
-        if engine.ready { engine.start(everything: true) } else { show() }
+        if engine.ready { engine.start(everything: true) }
+        // after an update asked from the window, the window comes back
+        if !engine.ready || CommandLine.arguments.contains("window") { show() }
     }
 
     private func every(_ seconds: TimeInterval, _ run: @escaping @MainActor (App) -> Void) {
@@ -41,17 +44,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
 
     /// Said once for each version. Without the permission, the menu and the window still say it.
-    private static func announce(_ version: String) {
+    private static func announce(_ version: String, byHand: Bool) {
         UNUserNotificationCenter.current().requestAuthorization(options: .alert) { allowed, _ in
             guard allowed else { return }
             let c = UNMutableNotificationContent()
             c.title = say("iMwassage \(version) est disponible", "iMwassage \(version) is available")
-            c.body = say("Cliquez pour télécharger la nouvelle version.", "Click to download the new version.")
+            c.body = byHand ? say("Cliquez pour télécharger la nouvelle version.", "Click to download the new version.") : say("Cliquez pour l’installer.", "Click to install it.")
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "update", content: c, trigger: nil))
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        DispatchQueue.main.async { self.engine.download(); done() }
+        DispatchQueue.main.async { self.engine.getUpdate(); done() }
     }
 
     /// The window is an ordinary one; once closed, only the menu bar icon stays.
@@ -87,7 +90,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             add(menu, say("Envoyer maintenant", "Send Now"), #selector(send)).isEnabled = engine.phase == .idle
             add(menu, say("Ouvrir le site", "Open the Site"), #selector(site))
         }
-        if let v = engine.update { add(menu, say("Télécharger la version \(v)…", "Download Version \(v)…"), #selector(download)) }
+        if let v = engine.update {
+            add(menu, engine.byHand ? say("Télécharger la version \(v)…", "Download Version \(v)…") : say("Installer la version \(v)", "Install Version \(v)"), #selector(getUpdate)).isEnabled = !engine.installing
+        }
         add(menu, say("Ouvrir iMwassage…", "Open iMwassage…"), #selector(show))
         menu.addItem(.separator())
         menu.addItem(withTitle: say("Quitter", "Quit"), action: #selector(NSApplication.terminate), keyEquivalent: "q")
@@ -98,7 +103,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         return i
     }
     @objc private func send() { engine.start(everything: true) }
-    @objc private func download() { engine.download() }
+    @objc private func getUpdate() { engine.getUpdate() }
     @objc private func site() { engine.saved.map { _ = NSWorkspace.shared.open($0.url) } }
 
     /// Copy, paste, close and quit need a menu to exist.
@@ -116,9 +121,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
 }
 
-// Without a window: `iMwassage pair <address> <code> ["Name: value" …]`, then `iMwassage sync`.
+// Without a window: `iMwassage pair <address> <code> ["Name: value" …]`, then `iMwassage sync`. `iMwassage update` installs the version kept by the server.
 let words = CommandLine.arguments.dropFirst()
-if let verb = words.first, ["pair", "sync"].contains(verb) {
+if let verb = words.first, ["pair", "sync", "update"].contains(verb) {
     Task { @MainActor in
         let engine = Engine()
         do {
@@ -129,6 +134,9 @@ if let verb = words.first, ["pair", "sync"].contains(verb) {
                 })
                 Store.save(Store.Saved(url: s.url, token: s.token, headers: s.headers))
                 print("connected to \(s.url.absoluteString)")
+            } else if verb == "update" {
+                try await engine.installOnly()
+                print("installed")
             } else {
                 guard engine.ready else { throw engine.saved == nil ? Trouble.unpaired : Trouble.access }
                 if let t = await engine.once() { print(t); exit(1) }

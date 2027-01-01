@@ -27,6 +27,13 @@ struct Server: Sendable {
     var token = ""
     var headers: [Store.Header] = []
 
+    init(url: URL, token: String = "", headers: [Store.Header] = []) {
+        self.url = url
+        self.token = token
+        self.headers = headers
+    }
+    init(_ s: Store.Saved) { self.init(url: s.url, token: s.token, headers: s.headers ?? []) }
+
     /// A redirect means another site answers: following it would hand over the headers.
     private final class Stay: NSObject, URLSessionTaskDelegate {
         func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }

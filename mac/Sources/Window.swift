@@ -212,12 +212,22 @@ private struct Status: View {
                 .buttonStyle(.link)
             }
             .padding(.vertical, 11)
+            if Update.possible {
+                Divider()
+                HStack {
+                    Text(say("Mises à jour automatiques", "Automatic Updates"))
+                    Spacer()
+                    Toggle("", isOn: $engine.automatic).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                }
+                .padding(.vertical, 11)
+            }
             if let v = engine.update {
                 Divider()
                 HStack {
                     Text(say("Version \(v) disponible", "Version \(v) available"))
                     Spacer()
-                    Button(say("Télécharger", "Download")) { engine.download() }.buttonStyle(.link)
+                    Button(engine.installing ? say("Installation…", "Installing…") : engine.byHand ? say("Télécharger", "Download") : say("Installer", "Install")) { engine.getUpdate() }
+                        .buttonStyle(.link).disabled(engine.installing)
                 }
                 .padding(.vertical, 11)
             }
