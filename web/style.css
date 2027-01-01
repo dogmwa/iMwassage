@@ -172,7 +172,7 @@ input[type=checkbox]{appearance:none;-webkit-appearance:none;width:36px;height:2
 
 /* vrais messages */
 .av.img{background-position:center;background-size:cover}
-.b.photo[style]{width:min(300px,400px*var(--r));height:auto;aspect-ratio:var(--r)}.tel .b.photo[style]{width:min(240.7px,314px*var(--r));height:auto}.b.photo.colle[style]{width:120px}.b.photo.colle svg{display:none!important}.b.photo[data-voir]{cursor:pointer}
+.b.photo[data-voir]{width:min(300px,400px*var(--r));height:auto;aspect-ratio:var(--r)}.tel .b.photo[data-voir]{width:min(240.7px,314px*var(--r));height:auto}.b.photo.colle[data-voir]{width:120px}.b.photo.colle svg{display:none!important}.b.photo[data-voir]{cursor:pointer}
 .jouer{position:absolute;inset:0;margin:auto;width:48px;height:48px;border-radius:50%;background:#0006;color:#fff;display:grid;place-items:center}.b .jouer svg,.nuit .row .b .jouer svg{display:block!important;position:static;width:26px;height:26px;fill:currentColor;stroke:none}
 .b.attend{opacity:.55}.b a:not(.ou){color:inherit;text-decoration:underline}.ou{position:absolute;inset:0;z-index:1}.cartes>div{position:relative}
 .b:not(.voix):not(.lien):not(.photo){white-space:pre-wrap}.parle .lecture{opacity:.7}.vif .lecture{cursor:pointer}

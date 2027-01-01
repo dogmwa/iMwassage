@@ -23,8 +23,9 @@ pub fn is_hash(h: &str) -> bool {
     h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// Becomes a file name: nothing in it may lead out of the folder.
 pub fn is_guid(g: &str) -> bool {
-    (1..=128).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (1..=128).contains(&g.len()) && !g.starts_with('.') && !g.contains("..") && g.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 fn blocks_of(path: &Path) -> HashSet<String> {
@@ -137,7 +138,7 @@ mod tests {
     }
     #[test]
     fn names_cannot_leave_the_folder() {
-        assert!(!is_guid("../x") && !is_guid("a/b") && !is_guid("") && is_guid("at_0_3F2504E0-4F89"));
+        assert!(!is_guid("../x") && !is_guid("a/b") && !is_guid("") && !is_guid("..") && !is_guid(".a") && is_guid("at_0_3F2504E0-4F89") && is_guid("at_1-sticker.png_3F25"));
         assert!(!is_hash("zz"));
     }
 }

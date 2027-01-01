@@ -1,0 +1,26 @@
+[Unit]
+Description=iMwassage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/imwassage
+Environment=IMWASSAGE_DATA=/var/lib/imwassage
+Environment=IMWASSAGE_LISTEN=0.0.0.0:8080
+DynamicUser=yes
+StateDirectory=imwassage
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
