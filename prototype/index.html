@@ -2,22 +2,25 @@
 <html lang="fr"><head><meta charset="utf-8">
 <title>iMwassage</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap">
 <link rel="stylesheet" href="style.css"></head><body>
 <main id="app">
   <section id="chat">
     <canvas id="fond"></canvas>
     <div id="fil" tabindex="0"><div id="rows"></div></div>
-    <div id="bord"></div>
-    <button class="verre rond" id="retour"><svg viewBox="0 0 24 24"><path d="M14.500 5l-7 7 7 7"/></svg></button>
+    <div id="bord"><i></i><i></i></div>
+    <button class="verre rond" id="retour"><svg viewBox="0 0 24 24"><path d="M14.500 5l-7 7 7 7"/></svg><b></b></button>
     <button id="qui"></button>
   </section>
   <nav id="side">
     <button class="verre rond" id="filtre"><svg viewBox="0 0 24 24"><path d="M3.500 7.500h17M6.500 12h11M9.500 16.500h5"/></svg></button>
+    <button class="verre" id="reglages" data-t="titreReglages"></button>
     <h1>Messages</h1>
     <label class="verre" id="rech"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.500"/><path d="M15 15l5.500 5.500"/></svg><input id="cherche" type="search" autocomplete="off"></label>
     <div id="liste"></div>
   </nav>
+  <section id="fiche"></section>
+  <input id="fichier" type="file" accept="image/*" hidden>
   <div id="voile"></div><div id="menu" role="menu"></div><div id="sheet" role="dialog"></div>
   <form id="login"><h2>iMwassage</h2><div class="groupe"><input id="u" data-p="ident" autocomplete="off"><input id="p" data-p="mdp" type="password" autocomplete="off"></div><button class="plein" data-t="entrer"></button><button type="button" class="lien" id="sso" data-t="sso"></button></form>
 </main>
