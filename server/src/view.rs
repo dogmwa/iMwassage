@@ -1,7 +1,7 @@
 //! What the web page reads: conversations, messages, search.
 use crate::store::address_key;
 use anyhow::Result;
-use imessage_database::rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use imessage_database::rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -125,8 +125,10 @@ pub fn pretty(address: &str) -> String {
 #[derive(Default, serde::Deserialize)]
 pub struct Page {
     pub before: Option<i64>,
+    pub after: Option<i64>,
+    /// Lands on a date: a little before it, and what follows.
+    pub around: Option<i64>,
     pub limit: Option<i64>,
-    pub from: Option<i64>,
     #[serde(default)]
     pub media: bool,
 }
@@ -231,81 +233,291 @@ pub fn file(db: &Connection, guid: &str) -> Result<Json> {
     Ok(found.unwrap_or_else(|| json!({"id": guid, "have": false, "size": 0})))
 }
 
-/// A page of messages, oldest first. `before` is the date of the oldest one already shown.
-/// `from` asks for everything since a date, to land on a search result. `media` keeps photos, files and links only.
+const COLUMNS: &str = "guid,date,me,sender,service,read_at,data,deleted,chat,text";
+
+/// A message as the page draws it. In a group, each one says who wrote it.
+fn message(db: &Connection, book: &Book, group: bool, r: &Row) -> Result<Json> {
+    let guid: String = r.get(0)?;
+    let sender: Option<String> = r.get(3)?;
+    let mut data: Json = serde_json::from_str(&r.get::<_, String>(6)?)?;
+    for part in data["parts"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = part["id"].as_str() {
+            part["file"] = file(db, id)?;
+        }
+        if let Some(ids) = part["files"].as_array() {
+            part["files"] = ids.iter().filter_map(Json::as_str).map(|g| file(db, g)).collect::<Result<_>>()?;
+        }
+        if let Some(w) = part["who"].as_str() {
+            part["who"] = book.who(w);
+        }
+    }
+    let reactions: Vec<Json> = db
+        .prepare_cached("SELECT part, me, sender, kind FROM reactions WHERE target=?1 ORDER BY rowid")?
+        .query_map([&guid], |r| {
+            let me: bool = r.get(1)?;
+            let who = if me { Json::Null } else { book.who(&r.get::<_, String>(2)?) };
+            Ok(json!({"part": r.get::<_, i64>(0)?, "me": me, "who": who, "kind": r.get::<_, String>(3)?}))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(json!({
+        "id": guid, "date": r.get::<_, i64>(1)?, "me": r.get::<_, bool>(2)?,
+        "who": sender.as_deref().filter(|_| group).map(|s| book.who(s)),
+        "sms": r.get::<_, Option<String>>(4)?.is_some_and(|s| s != "iMessage"),
+        "read": r.get::<_, Option<i64>>(5)?, "deleted": r.get::<_, Option<i64>>(7)?,
+        "parts": data["parts"], "effect": data["effect"], "reply": data["reply"].as_str().map(|g| quote(db, book, g)).transpose()?, "reactions": reactions,
+    }))
+}
+
+/// A page of messages, oldest first. `before` is the date of the oldest one already shown, `after` that of the newest.
+/// `more` says that older ones exist, `later` that newer ones do. `media` keeps photos, files and links only.
 pub fn messages(db: &Connection, book: &Book, thread: i64, page: &Page) -> Result<Option<Json>> {
     let Some(t) = book.threads.get(&thread) else { return Ok(None) };
-    let (chats, before) = (marks(t.chats.len()), page.before.unwrap_or(i64::MAX));
-    let limit = match page.from {
-        Some(from) => {
-            let args = params_from_iter(t.chats.iter().copied().chain([from]));
-            let n: i64 = db.query_row(&format!("SELECT count(*) FROM messages WHERE chat IN ({chats}) AND date >= ?"), args, |r| {
-                r.get(0)
-            })?;
-            (n + 20).min(3000)
-        }
-        None => page.limit.unwrap_or(80).clamp(1, if page.media { 5000 } else { 500 }),
-    };
+    let chats = marks(t.chats.len());
     let only = if page.media {
         "AND (data LIKE '%\"k\":\"file\"%' OR data LIKE '%\"k\":\"link\"%')"
     } else {
         ""
     };
-    let sql = format!(
-        "SELECT guid,date,me,sender,service,read_at,data,deleted FROM messages WHERE chat IN ({chats}) AND date < ? {only} ORDER BY date DESC, rowid DESC LIMIT ?"
-    );
-    let mut args = t.chats.clone();
-    args.extend([before, limit]);
-    let mut stmt = db.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(args))?;
-    let mut out = Vec::new();
-    while let Some(r) = rows.next()? {
-        let guid: String = r.get(0)?;
-        let sender: Option<String> = r.get(3)?;
-        let mut data: Json = serde_json::from_str(&r.get::<_, String>(6)?)?;
-        for part in data["parts"].as_array_mut().into_iter().flatten() {
-            if let Some(id) = part["id"].as_str() {
-                part["file"] = file(db, id)?;
-            }
-            if let Some(ids) = part["files"].as_array() {
-                part["files"] = ids.iter().filter_map(Json::as_str).map(|g| file(db, g)).collect::<Result<_>>()?;
-            }
-            if let Some(w) = part["who"].as_str() {
-                part["who"] = book.who(w);
-            }
+    let read = |side: &str, order: &str, date: i64, limit: i64| -> Result<Vec<Json>> {
+        let sql = format!("SELECT {COLUMNS} FROM messages WHERE chat IN ({chats}) AND date {side} ? {only} ORDER BY date {order}, rowid {order} LIMIT ?");
+        let mut args = t.chats.clone();
+        args.extend([date, limit]);
+        let mut stmt = db.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(args))?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(message(db, book, t.is_group, r)?);
         }
-        let reactions: Vec<Json> = db
-            .prepare_cached("SELECT part, me, sender, kind FROM reactions WHERE target=?1 ORDER BY rowid")?
-            .query_map([&guid], |r| {
-                let me: bool = r.get(1)?;
-                let who = if me { Json::Null } else { book.who(&r.get::<_, String>(2)?) };
-                Ok(json!({"part": r.get::<_, i64>(0)?, "me": me, "who": who, "kind": r.get::<_, String>(3)?}))
-            })?
-            .collect::<Result<_, _>>()?;
-        out.push(json!({
-            "id": guid, "date": r.get::<_, i64>(1)?, "me": r.get::<_, bool>(2)?,
-            "who": sender.as_deref().filter(|_| t.is_group).map(|s| book.who(s)),
-            "sms": r.get::<_, Option<String>>(4)?.is_some_and(|s| s != "iMessage"),
-            "read": r.get::<_, Option<i64>>(5)?, "deleted": r.get::<_, Option<i64>>(7)?,
-            "parts": data["parts"], "effect": data["effect"], "reply": data["reply"].as_str().map(|g| quote(db, book, g)).transpose()?, "reactions": reactions,
-        }));
-    }
-    out.reverse();
-    Ok(Some(json!({"messages": out, "more": out.len() as i64 == limit})))
+        Ok(out)
+    };
+    let full = |l: &[Json], limit: i64| l.len() as i64 == limit;
+    let limit = page.limit.unwrap_or(80).clamp(1, if page.media { 5000 } else { 500 });
+    let (out, more, later) = if let Some(date) = page.around {
+        let (mut old, new) = (read("<", "DESC", date, 40)?, read(">=", "ASC", date, limit)?);
+        let (more, later) = (full(&old, 40), full(&new, limit));
+        old.reverse();
+        old.extend(new);
+        (old, more, later)
+    } else if let Some(date) = page.after {
+        let new = read(">=", "ASC", date, limit)?;
+        let later = full(&new, limit);
+        (new, true, later)
+    } else {
+        let mut old = read("<", "DESC", page.before.unwrap_or(i64::MAX), limit)?;
+        let more = full(&old, limit);
+        old.reverse();
+        (old, more, false)
+    };
+    Ok(Some(json!({"messages": out, "more": more, "later": later})))
 }
 
-/// The newest match of each conversation.
-pub fn search(db: &Connection, book: &Book, words: &str) -> Result<Json> {
-    let like = format!("%{}%", words.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let mut stmt = db.prepare("SELECT chat, max(date), text FROM messages WHERE text LIKE ?1 ESCAPE '\\' GROUP BY chat")?;
-    let hits: HashMap<i64, (i64, String)> = stmt
-        .query_map(params![like], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-        .collect::<Result<_, _>>()?;
-    let mut out = serde_json::Map::new();
-    for (id, t) in &book.threads {
-        if let Some((date, text)) = t.chats.iter().filter_map(|c| hits.get(c)).max_by_key(|h| h.0) {
-            out.insert(id.to_string(), json!({"date": date, "text": text}));
+// --- search
+
+/// Letters without accents or capitals, so that "ete" finds "Été", each with its place in the text.
+fn plain(text: &str) -> Vec<(char, usize)> {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let mut out = Vec::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if c.is_ascii() {
+            out.push((c.to_ascii_lowercase(), i));
+        } else if c == '’' {
+            out.push(('\'', i));
+        } else {
+            out.extend(c.nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).map(|c| (c, i)));
         }
     }
-    Ok(Json::Object(out))
+    out
+}
+fn place(text: &[(char, usize)], word: &[char]) -> Option<usize> {
+    text.windows(word.len())
+        .position(|w| w.iter().zip(word).all(|(a, b)| a.0 == *b))
+        .map(|i| text[i].1)
+}
+
+/// The text around the first word found, short enough for a list.
+fn excerpt(text: &str, at: usize) -> String {
+    let start = if at < 60 {
+        0
+    } else {
+        let from = text.floor_char_boundary(at - 40);
+        text[from..at].find(char::is_whitespace).map_or(from, |i| from + i + 1)
+    };
+    let cut: String = text[start..].chars().take(240).collect();
+    format!("{}{cut}", if start > 0 { "…" } else { "" })
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Query {
+    pub q: String,
+    /// `photos` or `links`.
+    pub kind: String,
+    /// An address, or `me`.
+    pub who: String,
+    pub chat: Option<i64>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+/// Messages that match everything asked, newest first. Every word must be there, in any order.
+pub fn search(db: &Connection, book: &Book, q: &Query) -> Result<Json> {
+    let words: Vec<Vec<char>> = q.q.split_whitespace().map(|w| plain(w).into_iter().map(|c| c.0).collect()).collect();
+    let words: Vec<_> = words.into_iter().filter(|w: &Vec<char>| !w.is_empty()).collect();
+    let threads: HashMap<i64, i64> = book.threads.iter().flat_map(|(id, t)| t.chats.iter().map(|c| (*c, *id))).collect();
+    let limit = q.limit.unwrap_or(40).clamp(1, 200);
+    let kind = match q.kind.as_str() {
+        "photos" => "AND data LIKE '%\"k\":\"file\"%'",
+        "links" => "AND data LIKE '%\"k\":\"link\"%'",
+        _ => "",
+    };
+    let person = |address: &str| match book.by_address.get(&address_key(address)) {
+        Some(i) => Err(*i),
+        None => Ok(address_key(address)),
+    };
+    let who = (!q.who.is_empty() && q.who != "me").then(|| person(&q.who));
+    let sql = format!(
+        "SELECT {COLUMNS} FROM messages WHERE date >= ?1 AND date < ?2 {kind} {} AND data NOT LIKE '%\"k\":\"note\"%' ORDER BY date DESC",
+        match q.who.as_str() {
+            "me" => "AND me=1",
+            "" => "",
+            _ => "AND me=0",
+        }
+    );
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params![q.from.unwrap_or(i64::MIN), q.to.unwrap_or(i64::MAX)])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let Some(thread) = threads.get(&r.get(8)?) else { continue };
+        if q.chat.is_some_and(|c| c != *thread) {
+            continue;
+        }
+        let sender: Option<String> = r.get(3)?;
+        if who.is_some() && who != sender.as_deref().map(person) {
+            continue;
+        }
+        let text: String = r.get(9)?;
+        let mut at = 0;
+        if !words.is_empty() {
+            let letters = plain(&text);
+            let Some(places) = words.iter().map(|w| place(&letters, w)).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            at = places.into_iter().min().unwrap_or(0);
+        }
+        let mut hit = message(db, book, true, r)?;
+        if q.kind == "photos" {
+            let picture = |p: &Json| {
+                let f = &p["file"];
+                let mime = f["mime"].as_str().unwrap_or("");
+                f["have"] == true && f["sticker"] != true && (mime.starts_with("image/") || mime.starts_with("video/"))
+            };
+            if !hit["parts"].as_array().is_some_and(|p| p.iter().any(picture)) {
+                continue;
+            }
+        }
+        if out.len() == limit {
+            return Ok(json!({"hits": out, "more": true}));
+        }
+        hit["chat"] = json!(thread);
+        hit["text"] = json!(excerpt(&text, at));
+        out.push(hit);
+    }
+    Ok(json!({"hits": out, "more": false}))
+}
+
+/// Everyone who wrote, the most talkative first.
+pub fn people(db: &Connection, book: &Book) -> Result<Json> {
+    let mut all: HashMap<String, (String, i64)> = HashMap::new();
+    let mut stmt = db.prepare("SELECT sender, count(*) FROM messages WHERE me=0 AND sender IS NOT NULL GROUP BY sender")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let (address, n): (String, i64) = (r.get(0)?, r.get(1)?);
+        let key = book.person(&address).map_or_else(|| address_key(&address), |c| format!("c:{}", c.id));
+        all.entry(key).or_insert((address, 0)).1 += n;
+    }
+    let mut all: Vec<_> = all.into_values().collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(all
+        .into_iter()
+        .map(|(address, _)| {
+            let mut w = book.who(&address);
+            w["id"] = json!(address);
+            w
+        })
+        .collect())
+}
+
+/// What to say about a message that just arrived: the conversation, its name, and a short text.
+pub struct News {
+    pub thread: i64,
+    pub title: String,
+    pub who: Option<String>,
+    pub text: String,
+    /// When there is no text: `photo`, `video`, `audio`, `file` or `other`.
+    pub kind: &'static str,
+}
+pub fn news(db: &Connection, book: &Book, guids: &[String]) -> Result<Vec<News>> {
+    let mut out = Vec::new();
+    for g in guids {
+        let found = db
+            .prepare_cached("SELECT chat,sender,text,data FROM messages WHERE guid=?1")?
+            .query_row([g], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .optional()?;
+        let Some((chat, sender, text, data)) = found else { continue };
+        let Some((id, t)) = book.threads.iter().find(|(_, t)| t.chats.contains(&chat)) else {
+            continue;
+        };
+        let name = |a: &str| book.person(a).map_or_else(|| pretty(a), |c| c.name.clone());
+        let who = sender.as_deref().map(name);
+        let title = if t.is_group {
+            t.name
+                .clone()
+                .unwrap_or_else(|| t.members.iter().map(|m| name(m)).collect::<Vec<_>>().join(", "))
+        } else {
+            who.clone().unwrap_or_else(|| name(&t.address))
+        };
+        let data: Json = serde_json::from_str(&data)?;
+        let file = data["parts"].as_array().into_iter().flatten().find_map(|p| p["id"].as_str());
+        let mime = file.map(|f| file_mime(db, f)).transpose()?;
+        out.push(News {
+            thread: *id,
+            title,
+            who: who.filter(|_| t.is_group),
+            text: text.trim().chars().take(300).collect(),
+            kind: match mime.as_deref() {
+                Some(m) if m.starts_with("image/") => "photo",
+                Some(m) if m.starts_with("video/") => "video",
+                Some(m) if m.starts_with("audio/") => "audio",
+                Some(_) => "file",
+                None => "other",
+            },
+        });
+    }
+    Ok(out)
+}
+fn file_mime(db: &Connection, guid: &str) -> Result<String> {
+    Ok(file(db, guid)?["mime"].as_str().unwrap_or("").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn words_without_accents() {
+        let find = |text: &str, word: &str| place(&plain(text), &plain(word).iter().map(|c| c.0).collect::<Vec<_>>());
+        assert_eq!(find("L’Été à Évian", "ete"), Some("L’".len()));
+        assert_eq!(find("L’Été à Évian", "l'ete"), Some(0));
+        assert_eq!(find("œuf", "zz"), None);
+        let long = format!("{} {}", "é".repeat(200), "trouvé ici");
+        let e = excerpt(&long, find(&long, "trouve").unwrap());
+        assert!(e.starts_with('…') && e.contains("trouvé ici"), "{e}");
+    }
 }

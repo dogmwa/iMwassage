@@ -65,6 +65,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         db.execute("ALTER TABLE users ADD COLUMN sso TEXT", [])?;
     }
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_sso ON users(sso)", [])?;
+    db.execute_batch(crate::push::SCHEMA)?;
     Ok(db)
 }
 

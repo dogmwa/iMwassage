@@ -1,12 +1,13 @@
 [package]
 name = "imwassage"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Self-hosted, read-only viewer for your own iMessage history"
 repository = "https://github.com/dogmwa/iMwassage"
 
 [dependencies]
+age = { version = "0.11", default-features = false }
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
@@ -16,14 +17,23 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 base64 = "0.23"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "query"] }
+ring = "0.17"
+rpassword = "7"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "compression-gzip"] }
+unicode-normalization = "0.1"
 
 [profile.release]
 lto = "thin"
 strip = true
+
+# closing a backup and hashing a password are slow on purpose: without this, the tests take minutes
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

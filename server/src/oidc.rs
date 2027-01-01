@@ -42,7 +42,7 @@ struct Provider {
     token_endpoint_auth_methods_supported: Vec<String>,
 }
 
-fn http() -> &'static Client {
+pub fn http() -> &'static Client {
     static HTTP: OnceLock<Client> = OnceLock::new();
     HTTP.get_or_init(|| {
         // the same library as for mail, rather than a second one

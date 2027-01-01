@@ -1,8 +1,10 @@
 mod accounts;
 mod auth;
+mod backup;
 mod import;
 mod mail;
 mod oidc;
+mod push;
 mod store;
 mod sync;
 mod view;
@@ -43,6 +45,20 @@ struct App {
     /// People gone to the single sign-on page, by state.
     trips: Mutex<HashMap<String, oidc::Trip>>,
     importing: tokio::sync::Mutex<()>,
+    /// Says which account has something new, to the pages that are open.
+    live: tokio::sync::broadcast::Sender<i64>,
+    /// Becomes true when the server stops: open pages must let it go.
+    stopping: tokio::sync::watch::Receiver<bool>,
+    /// Backups asked from the page, by link: they wait there for the download.
+    backups: Mutex<HashMap<String, Backup>>,
+}
+
+#[derive(Clone)]
+struct Backup {
+    user: i64,
+    password: String,
+    files: bool,
+    until: i64,
 }
 type Shared = State<Arc<App>>;
 
@@ -81,19 +97,21 @@ impl App {
     }
     /// The archive of this account, and of no one else.
     async fn mine<T: Send + 'static>(&self, me: &Me, f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static) -> Result<T, Fail> {
-        let db = {
-            let mut all = self.archives.lock().unwrap();
-            match all.get(&me.user) {
-                Some(db) => db.clone(),
-                None => {
-                    std::fs::create_dir_all(self.home(me.user).join("inbox"))?;
-                    let db = Arc::new(Mutex::new(store::open(&self.home(me.user).join("archive.db"))?));
-                    all.insert(me.user, db.clone());
-                    db
-                }
-            }
-        };
-        work(db, f).await
+        work(self.archive(me.user)?, f).await
+    }
+    fn archive(&self, user: i64) -> Result<Arc<Mutex<Connection>>, Fail> {
+        let mut all = self.archives.lock().unwrap();
+        if let Some(db) = all.get(&user) {
+            return Ok(db.clone());
+        }
+        std::fs::create_dir_all(self.home(user).join("inbox"))?;
+        let db = Arc::new(Mutex::new(store::open(&self.home(user).join("archive.db"))?));
+        all.insert(user, db.clone());
+        Ok(db)
+    }
+    /// The pages of this account read again what changed.
+    fn changed(&self, user: i64) {
+        let _ = self.live.send(user);
     }
     /// Too many wrong answers for this name lately. The last entry counts everyone together.
     fn blocked(&self, who: &str) -> bool {
@@ -114,8 +132,7 @@ impl App {
         }
     }
     fn file(&self, user: i64, guid: &str, kind: &str) -> PathBuf {
-        let end = guid.get(guid.len().saturating_sub(2)..).unwrap_or("x").to_lowercase();
-        self.home(user).join("files").join(end).join(format!("{guid}.{kind}"))
+        backup::file(&self.home(user), guid, kind)
     }
     /// The last copy sent by this Mac, and where its blocks wait.
     fn copy(&self, me: &Me) -> (PathBuf, PathBuf) {
@@ -816,16 +833,190 @@ async fn messages(State(app): Shared, Extension(me): Extension<Me>, Param(id): P
     found.map(Json).map_or_else(|| no(StatusCode::NOT_FOUND, "conversation"), Ok)
 }
 
-#[derive(Deserialize)]
-struct Words {
-    q: String,
+async fn search(State(app): Shared, Extension(me): Extension<Me>, Query(q): Query<view::Query>) -> Reply {
+    Ok(Json(app.mine(&me, move |db| view::search(db, &view::Book::load(db)?, &q)).await?))
 }
-async fn search(State(app): Shared, Extension(me): Extension<Me>, Query(w): Query<Words>) -> Reply {
-    if w.q.trim().is_empty() {
-        return Ok(Json(json!({})));
+
+async fn writers(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
+    Ok(Json(app.mine(&me, |db| view::people(db, &view::Book::load(db)?)).await?))
+}
+
+/// One line each time something changes. The page then asks what, with its own right to read.
+async fn live(State(app): Shared, Extension(me): Extension<Me>) -> impl IntoResponse {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use tokio::sync::broadcast::error::RecvError;
+    let lines = futures_util::stream::unfold((app.live.subscribe(), app.stopping.clone()), move |(mut news, mut stop)| async move {
+        loop {
+            tokio::select! {
+                n = news.recv() => match n {
+                    Ok(user) if user != me.user => {}
+                    // late by a few lines: one is enough to catch up
+                    Ok(_) | Err(RecvError::Lagged(_)) => return Some((Ok::<_, std::convert::Infallible>(Event::default().data("change")), (news, stop))),
+                    Err(RecvError::Closed) => return None,
+                },
+                _ = stop.changed() => return None,
+            }
+        }
+    });
+    // a proxy must not keep the lines for itself
+    (
+        [("x-accel-buffering", "no")],
+        Sse::new(lines.fuse()).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25))),
+    )
+}
+
+// --- notifications
+
+async fn push_key(State(app): Shared) -> Reply {
+    Ok(Json(json!({"key": app.with(|db| Ok(push::Key::load(db)?.public())).await?})))
+}
+
+async fn push_on(State(app): Shared, headers: HeaderMap, Json(t): Json<push::Target>) -> Reply {
+    if t.check().is_err() {
+        return no(StatusCode::BAD_REQUEST, "push");
     }
-    Ok(Json(app.mine(&me, move |db| view::search(db, &view::Book::load(db)?, w.q.trim())).await?))
+    let session = auth::digest(cookie(&headers).unwrap_or_default());
+    app.with(move |db| push::save(db, &session, &t)).await?;
+    Ok(Json(json!({"ok": true})))
 }
+
+async fn push_off(State(app): Shared, Extension(me): Extension<Me>, Json(v): Json<Value>) -> Reply {
+    let endpoint = v["endpoint"].as_str().unwrap_or("").to_string();
+    app.with(move |db| {
+        Ok(db.execute(
+            "DELETE FROM pushes WHERE endpoint=?1 AND session IN (SELECT hash FROM sessions WHERE user=?2)",
+            params![endpoint, me.user],
+        )?)
+    })
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Tells the browsers that asked for it. Problems go to the log and hold nobody back.
+async fn notify(app: Arc<App>, me: Me, fresh: Vec<String>) -> Result<(), Fail> {
+    let user = me.user;
+    let targets = app.with(move |db| push::targets(db, user)).await?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let key = app.with(push_load).await?;
+    let news = app.mine(&me, move |db| view::news(db, &view::Book::load(db)?, &fresh)).await?;
+    for t in targets {
+        for w in push::words(&news, &t.lang) {
+            match push::send(&key, &t, &w, now()).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    let gone = t.endpoint.clone();
+                    app.with(move |db| Ok(db.execute("DELETE FROM pushes WHERE endpoint=?1", [gone])?)).await?;
+                    break;
+                }
+                Err(e) => eprintln!("notification: {e:#}"),
+            }
+        }
+    }
+    Ok(())
+}
+fn push_load(db: &mut Connection) -> anyhow::Result<push::Key> {
+    push::Key::load(db)
+}
+
+// --- backup
+
+async fn backup_size(State(app): Shared, Extension(me): Extension<Me>) -> Reply {
+    Ok(Json(
+        app.mine(&me, |db| {
+            let n = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+            Ok(
+                json!({"messages": n("SELECT page_count*page_size FROM pragma_page_count, pragma_page_size")?, "files": n("SELECT coalesce(sum(size),0) FROM files WHERE have=1")?}),
+            )
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct Wish {
+    password: String,
+    #[serde(default)]
+    files: bool,
+}
+/// Gives a link good for ten minutes, in this browser only. The password never appears in an address.
+async fn backup_ask(State(app): Shared, Extension(me): Extension<Me>, Json(w): Json<Wish>) -> Reply {
+    if w.password.chars().count() < 12 {
+        return no(StatusCode::BAD_REQUEST, "short12");
+    }
+    let token = auth::token();
+    let mut all = app.backups.lock().unwrap();
+    all.retain(|_, b| b.user != me.user && b.until > now());
+    all.insert(
+        token.clone(),
+        Backup {
+            user: me.user,
+            password: w.password,
+            files: w.files,
+            until: now() + 600,
+        },
+    );
+    Ok(Json(json!({"link": format!("/api/backup/{token}")})))
+}
+
+/// Hands what is written to the browser, piece by piece. If the browser leaves, writing stops.
+struct Pipe(tokio::sync::mpsc::Sender<std::io::Result<Vec<u8>>>);
+impl std::io::Write for Pipe {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.blocking_send(Ok(b.to_vec())).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn backup_get(State(app): Shared, Extension(me): Extension<Me>, Param(token): Param<String>) -> Reply<Response> {
+    let found = app
+        .backups
+        .lock()
+        .unwrap()
+        .get(&token)
+        .filter(|b| b.user == me.user && b.until > now())
+        .cloned();
+    let Some(b) = found else { return no(StatusCode::NOT_FOUND, "backup") };
+    let (db, home) = (app.archive(me.user)?, app.home(me.user));
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::task::spawn_blocking(move || {
+        let out = std::io::BufWriter::with_capacity(256 * 1024, Pipe(tx.clone()));
+        if let Err(e) = backup::write(&db, &home, b.files, &b.password, out) {
+            eprintln!("backup: {e:#}");
+            // cuts the download: a part of a backup must not look like a whole one
+            let _ = tx.blocking_send(Err(std::io::Error::other("backup")));
+        }
+    });
+    let body = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) }).fuse();
+    let day = day_of(now());
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            // nothing to gain from compressing what is encrypted
+            (header::CONTENT_ENCODING, "identity".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"iMwassage-{day}.tar.age\"")),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response())
+}
+
+/// 2027-01-31, without a library for it.
+fn day_of(now: i64) -> String {
+    let z = now.div_euclid(86400) + 719468;
+    let (era, doe) = (z.div_euclid(146097), z.rem_euclid(146097));
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
+}
+
+// --- looks
 
 #[derive(Deserialize)]
 struct Look {
@@ -1061,6 +1252,15 @@ async fn commit(State(app): Shared, Extension(me): Extension<Me>, Json(m): Json<
         report.deleted,
         if report.suspicious { ", too many missing: nothing marked" } else { "" }
     );
+    app.changed(me.user);
+    if !report.fresh.is_empty() {
+        let (app, fresh) = (app.clone(), report.fresh.clone());
+        tokio::spawn(async move {
+            if let Err(e) = notify(app, me, fresh).await {
+                eprintln!("notification: {}", e.1);
+            }
+        });
+    }
     Ok(Json(json!(report)))
 }
 
@@ -1119,6 +1319,7 @@ async fn receive(State(app): Shared, Extension(me): Extension<Me>, Param((guid, 
         text("x-bars").filter(|b| b.len() < 400),
     );
     let mime = text("content-type").filter(|m| shown(m));
+    let whole = kind == "original";
     app.mine(&me, move |db| {
         let n = db.execute(
             "UPDATE files SET width=coalesce(?2,width),height=coalesce(?3,height),seconds=coalesce(?4,seconds),bars=coalesce(?5,bars),
@@ -1141,6 +1342,9 @@ async fn receive(State(app): Shared, Extension(me): Extension<Me>, Param((guid, 
         Ok(())
     })
     .await?;
+    if whole {
+        app.changed(me.user);
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1196,6 +1400,7 @@ async fn contacts(State(app): Shared, Extension(me): Extension<Me>, Json(people)
         Ok(tx.commit()?)
     })
     .await?;
+    app.changed(id);
     println!("contacts: {n}");
     Ok(Json(json!({"contacts": n})))
 }
@@ -1225,24 +1430,50 @@ async fn warn(app: &App) -> Result<(), Fail> {
 
 // --- the page
 
+macro_rules! web {
+    ($($name:literal: $mime:literal),*) => { &[$(($name, $mime, include_bytes!(concat!("../../web/", $name)))),*] };
+}
+const WEB: &[(&str, &str, &[u8])] = web!("style.css": "text/css", "langues.js": "text/javascript", "fond.js": "text/javascript", "effets.js": "text/javascript",
+    "serveur.js": "text/javascript", "recherche.js": "text/javascript", "papier.js": "text/javascript", "app.js": "text/javascript", "sw.js": "text/javascript",
+    "manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml", "icon-180.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png",
+    "inter.woff2": "font/woff2");
+
+/// Changes with the page. Part of each address, so that browsers may keep the files for good.
+fn edition() -> &'static str {
+    use sha2::Digest;
+    static EDITION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EDITION.get_or_init(|| {
+        let mut all = sha2::Sha256::new();
+        all.update(include_str!("../../web/index.html"));
+        WEB.iter().for_each(|f| all.update(f.2));
+        auth::hex(&all.finalize())[..12].into()
+    })
+}
+
 async fn page(req: Request) -> Response {
-    macro_rules! web {
-        ($($name:literal => $mime:literal),*) => {
-            match req.uri().path().trim_start_matches('/') {
-                "" => return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], include_str!("../../web/index.html").replacen("<html", "<html data-live", 1)).into_response(),
-                "inter.woff2" => return ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "max-age=604800")], include_bytes!("../../web/inter.woff2").as_slice()).into_response(),
-                // the invented conversations stay out of the real site
-                "data.js" => Some(("text/javascript", "const C=[];")),
-                $($name => Some(($mime, include_str!(concat!("../../web/", $name)))),)*
-                _ => None,
-            }
-        };
+    let (path, kept) = (req.uri().path().trim_start_matches('/'), req.uri().query().is_some_and(|q| q.starts_with("v=")));
+    let cache = |v: &'static str| (header::CACHE_CONTROL, v);
+    if path.is_empty() {
+        let html = include_str!("../../web/index.html")
+            .replacen("<html", "<html data-live", 1)
+            .replace(".js\"", &format!(".js?v={}\"", edition()))
+            .replace("style.css\"", &format!("style.css?v={}\"", edition()));
+        return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
     }
-    let found = web!("style.css" => "text/css", "langues.js" => "text/javascript", "fond.js" => "text/javascript",
-        "effets.js" => "text/javascript", "serveur.js" => "text/javascript", "papier.js" => "text/javascript", "app.js" => "text/javascript");
-    match found {
-        Some((mime, body)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let how = cache(if kept {
+        "max-age=31536000, immutable"
+    } else if path.ends_with(".js") || path.ends_with(".css") {
+        "no-cache"
+    } else {
+        "max-age=604800"
+    });
+    let text = |body: String| ([(header::CONTENT_TYPE, "text/javascript"), how.clone()], body).into_response();
+    match (path, WEB.iter().find(|f| f.0 == path)) {
+        // the invented conversations stay out of the real site
+        ("data.js", _) => text("const C=[];".into()),
+        ("sw.js", Some(f)) => text(String::from_utf8_lossy(f.2).replacen("EDITION", edition(), 1)),
+        (_, Some((_, mime, body))) => ([(header::CONTENT_TYPE, *mime), how], *body).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1297,7 +1528,26 @@ async fn main() -> anyhow::Result<()> {
             );
             return Ok(());
         }
-        Some(other) if other != "serve" => anyhow::bail!("unknown command {other}: use serve, reset, health or version"),
+        // the server must be stopped
+        Some("restore") => {
+            let (Some(from), Some(who)) = (std::env::args().nth(2), std::env::args().nth(3)) else {
+                anyhow::bail!("use: imwassage restore <file> <name>")
+            };
+            let Some(u) = accounts::find(&db, &who)? else {
+                anyhow::bail!("no account with this name")
+            };
+            let password = match std::env::var("IMWASSAGE_PASSWORD") {
+                Ok(p) => p,
+                Err(_) => rpassword::prompt_password("password of the backup: ")?,
+            };
+            let old = backup::restore(std::path::Path::new(&from), &accounts::folder(&dir, u.id), &password, now())?;
+            println!("done: the messages are back in the account {}", u.name);
+            if let Some(old) = old {
+                println!("what it held before is in {}: delete it when all is well", old.display());
+            }
+            return Ok(());
+        }
+        Some(other) if other != "serve" => anyhow::bail!("unknown command {other}: use serve, reset, restore, health or version"),
         _ => {}
     }
     if accounts::count(&db)? == 0 {
@@ -1306,6 +1556,7 @@ async fn main() -> anyhow::Result<()> {
         accounts::ticket(&db, &code, None, None, now() + 30 * 86400)?;
         show(&code);
     }
+    let (stop, stopping) = tokio::sync::watch::channel(false);
     let app = Arc::new(App {
         dir,
         accounts: Arc::new(Mutex::new(db)),
@@ -1314,6 +1565,9 @@ async fn main() -> anyhow::Result<()> {
         failures: Mutex::default(),
         trips: Mutex::default(),
         importing: tokio::sync::Mutex::new(()),
+        live: tokio::sync::broadcast::channel(64).0,
+        stopping,
+        backups: Mutex::default(),
     });
     let manage = Router::new()
         .route("/api/admin/people", get(people))
@@ -1333,6 +1587,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/conversations/{id}/look", post(look))
         .route("/api/conversations/{id}/photo", put(look_photo).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
         .route("/api/search", get(search))
+        .route("/api/people", get(writers))
+        .route("/api/live", get(live))
+        .route("/api/push", get(push_key).post(push_on).delete(push_off))
+        .route("/api/backup", get(backup_size).post(backup_ask))
+        .route("/api/backup/{token}", get(backup_get))
         .route("/api/portraits/{id}", get(portrait))
         .route("/api/files/{guid}/{kind}", get(file))
         .route("/api/pairing", post(pairing))
@@ -1369,9 +1628,10 @@ async fn main() -> anyhow::Result<()> {
     let address = address();
     println!("listening on {address}");
     axum::serve(tokio::net::TcpListener::bind(&address).await?, router)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
             tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            let _ = stop.send(true);
         })
         .await?;
     Ok(())
@@ -1383,5 +1643,16 @@ mod tests {
     fn the_app_has_a_version() {
         let v: Vec<u32> = super::mac_version().split('.').map(|n| n.parse().unwrap()).collect();
         assert_eq!(v.len(), 3);
+    }
+    #[test]
+    fn days() {
+        for (t, d) in [
+            (0, "1970-01-01"),
+            (951782400, "2000-02-29"),
+            (1798761600, "2027-01-01"),
+            (1798761599, "2026-12-31"),
+        ] {
+            assert_eq!(super::day_of(t), d);
+        }
     }
 }

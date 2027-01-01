@@ -35,6 +35,9 @@ pub struct Report {
     pub deleted: usize,
     /// Set when far too many messages vanished at once: nothing is marked as deleted then.
     pub suspicious: bool,
+    /// Received just now and not read yet: worth a notification.
+    #[serde(skip)]
+    pub fresh: Vec<String>,
 }
 
 /// Apple counts in nanoseconds since 2001; old rows count in seconds.
@@ -332,6 +335,10 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
         })
         .to_string();
         report.added += usize::from(old.is_none());
+        let unread = !m.is_from_me && !m.is_read && m.item_type == 0;
+        if old.is_none() && unread && !gone && now * 1000 - millis(m.date) < 15 * 60_000 {
+            report.fresh.push(guid.clone());
+        }
         let deleted = if gone { old.as_ref().and_then(|o| o.1).or(Some(now)) } else { None };
         tx.prepare_cached(
             "INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
@@ -345,7 +352,7 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
             sender,
             m.service,
             (m.is_from_me && m.date_read != 0).then(|| millis(m.date_read)),
-            !m.is_from_me && !m.is_read && m.item_type == 0,
+            unread,
             readable(&parts),
             data,
             deleted
@@ -441,8 +448,38 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(media["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(view::search(&db, &book, "19 h").unwrap().as_object().unwrap().len(), 2);
-        assert!(view::search(&db, &book, "%").unwrap().as_object().unwrap().is_empty());
+        let ask = |q: view::Query| view::search(&db, &book, &q).unwrap()["hits"].as_array().unwrap().len();
+        let words = |q: &str| view::Query {
+            q: q.into(),
+            ..Default::default()
+        };
+        assert!(ask(words("19 h")) >= 2 && ask(words("h 19")) == ask(words("19 h")));
+        assert_eq!(ask(words("%")), 0);
+        let all = ask(words(""));
+        let who = |w: &str| view::Query {
+            who: w.into(),
+            ..Default::default()
+        };
+        // one person, whatever the address
+        assert_eq!(ask(who("camille@example.com")), ask(who("+33639980412")));
+        assert!(ask(who("me")) > 0 && ask(who("me")) + ask(who("camille@example.com")) < all);
+        let people = view::people(&db, &book).unwrap();
+        assert!(people.as_array().unwrap().iter().any(|p| p["name"] == "Camille Roux"));
+        // around the third message: nothing is lost, and the end is reached
+        let id = list[1]["id"].as_i64().unwrap();
+        let at = m[2]["date"].as_i64();
+        let around = |limit| {
+            let page = Page {
+                around: at,
+                limit: Some(limit),
+                ..Page::default()
+            };
+            view::messages(&db, &book, id, &page).unwrap().unwrap()
+        };
+        assert_eq!((around(80)["messages"].as_array().unwrap().len(), &around(80)["later"]), (7, &json!(false)));
+        assert_eq!((around(2)["messages"].as_array().unwrap().len(), &around(2)["later"]), (4, &json!(true)));
+        let news = view::news(&db, &book, &["M-8".into()]).unwrap();
+        assert_eq!(news.len(), 1);
         std::fs::remove_file(path).unwrap();
     }
 
