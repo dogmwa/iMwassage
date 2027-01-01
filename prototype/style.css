@@ -61,7 +61,8 @@ svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-l
 .re{position:absolute;left:calc(-11.800px*var(--k2));top:calc(-21.800px*var(--k2));width:calc(28px*var(--k2));height:calc(28px*var(--k2));display:grid;place-items:center;z-index:1}.row:not(.moi) .re{left:auto;right:calc(-11.800px*var(--k2));transform:scaleX(-1)}.row:not(.moi) .re>:not(u){transform:scaleX(-1)}
 .re u{position:absolute;inset:0;border-radius:50%;background:var(--pastille,var(--moi2))}.re u+u{inset:auto;left:calc(.700px*var(--k2));top:calc(21.700px*var(--k2));width:calc(8px*var(--k2));height:calc(8px*var(--k2))}.re u+u+u{left:calc(-2.500px*var(--k2));top:calc(31px*var(--k2));width:calc(4px*var(--k2));height:calc(4px*var(--k2))}
 .b .re svg,.nuit .row .b .re svg{display:block;position:relative;z-index:1;width:calc(16px*var(--k2));height:calc(16px*var(--k2));left:auto;top:auto;fill:#f2fbff;stroke:none;overflow:visible}.re svg text{font:900 12.500px/1 ui-rounded,"SF Pro Rounded",var(--f);text-anchor:middle;stroke:#f2fbff;stroke-width:.7}.re svg .p{font-size:10px}.re svg .g{font-size:24px}.re>span{position:relative;font-size:calc(15px*var(--k2));line-height:1}
-.sous.mod{display:flex;align-items:center;gap:4px;margin:3px 16px 0!important}.sous.mod .chev{display:block;width:6px;height:9px;stroke-width:1.700}
+.re.autre u{background:var(--recu)}#app .nuit .re.autre u,#app.nuit .re.autre u{background:#2a2a2c}.ancien .b>span{opacity:.5}
+.sous.mod span{display:contents}.sous.mod{display:flex;align-items:center;gap:4px;margin:3px 16px 0!important}.sous.mod .chev{display:block;width:6px;height:9px;stroke-width:1.700}
 .av.emoji{background:linear-gradient(#b3cbe6,#9dbbd9);font-size:calc(var(--t)*.62)}
 .row.grp{padding-left:calc(35px*var(--k2))}.b>.av{--t:calc(28px*var(--k2));position:absolute;left:calc(-35px*var(--k2));bottom:calc(-5px*var(--k2));color:#fff}.nom{font-size:calc(11px*var(--k2));line-height:calc(14px*var(--k2));color:var(--ink2);font-weight:500;margin:0 0 2px calc(12px*var(--k2))}.nuit .nom{color:#fff}.row.nomme.neuf{margin-top:calc(15px*var(--k2))}.date+.row.nomme.neuf{margin-top:-1px}
 .b svg.fil,.nuit .row .b svg.fil{display:block;left:calc(-22.500px*var(--k2));top:auto;bottom:100%;width:calc(30px*var(--k2));height:calc(46px*var(--k2));stroke:#424242;stroke-width:2.500}:root[data-theme=light] .b svg.fil{stroke:#d1d1d6}
@@ -118,6 +119,12 @@ input[type=checkbox]{appearance:none;-webkit-appearance:none;width:36px;height:2
 #app.sombre :is(.date,.sous,.nom){color:#ffffff8c}
 .b.encre .cache{opacity:var(--ouv,0)}.grains{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}:root[data-theme=light] #app:not(.nuit) .row:not(.moi) .grains{filter:invert(.6)}
 
+/* appui long */
+#leve{position:absolute;inset:0;z-index:5;background:#0000008c;animation:paraitre .2s}@keyframes paraitre{0%{opacity:0}}#leve .b i{bottom:-11px}.reagi{position:absolute;left:50%;top:calc(var(--haut) - 2px);margin-left:-59px;width:118px;height:122px;border-radius:30px;background:#222224e6;box-shadow:inset 0 0 0 .5px #fff2;display:grid;place-items:center;align-content:center;gap:22px;animation:paraitre .3s .1s backwards}.reagi>svg{width:32px;height:32px;fill:#f2fbff;stroke:none}.reagi svg text{font:900 12.500px/1 ui-rounded,var(--f);text-anchor:middle}.reagi>span:first-child{font-size:30px;line-height:32px}.reagi .av{--t:32px}
+#leve~#menu svg{visibility:visible!important;width:22px!important;height:22px!important;stroke-width:1.800!important}
+
+#leve.nuit~#menu{--menu:#222224e6;--trait:#ffffff2e;color:#fff}
+
 /* iPhone : positions et tailles relevées sur des captures d'iOS 26 (390 × 844 points) */
 .tel{--haut:max(env(safe-area-inset-top),10px);font-size:19px;line-height:24px}:root[data-theme=dark] .tel,:root[data-theme=dark] .tel #chat,.tel.nuit #chat{--bg:#000;--recu:#262629;--verre:#1c1c1cd9;--trait:#ffffff1f;--ink2:#a0a0a6}
 .tel .rond{width:44px;height:44px}.tel .rond svg{width:32px;height:32px;stroke-width:2.5}.tel #filtre svg{width:34px;height:34px;stroke-width:2.4}
@@ -157,3 +164,7 @@ input[type=checkbox]{appearance:none;-webkit-appearance:none;width:36px;height:2
 @media(prefers-reduced-motion:reduce){.tel #chat,.tel #side,.tel #sheet,.tel #fiche,.pages,.onglets i{transition:none!important}.tel.fiche #fiche{animation:none}}
 /* le fond de la conversation se prolonge sous la barre latérale */
 #app[data-fond=aurore]:not(.tel) #side{background:linear-gradient(#0000 50%,#00467959),var(--cote)}:root[data-theme=light] #app[data-fond=aurore]:not(.tel) #side{background:var(--cote)}
+/* groupe sur iPhone : relevé sur un enregistrement */
+.tel .row.grp{padding-left:39px}.tel .b>.av{--t:33px;left:-40.5px;bottom:-7px}.tel .nom{margin-left:14px}
+/* non lu épinglé : le point est devant le nom */
+#epingles .nl::before{display:none}#epingles .nl span:last-child::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent);margin-right:5px;vertical-align:0}

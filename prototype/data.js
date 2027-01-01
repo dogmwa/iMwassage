@@ -4,10 +4,10 @@ const J=(j,h)=>{const d=new Date();d.setDate(d.getDate()-j);const[a,b]=h.split("
 const C=[
 {id:"camille",n:"Camille Roux",fond:"aurore",epingle:1,tel:"06 39 98 04 12",mail:"camille@example.com",ne:"1997-05-14",s:[
  [J(2,"18:12"),[[0,"Tu as pu passer à la poste ?"],[1,"Non, c’était fermé",6],[1,"J’y retourne demain",0],[0,"Ok",2],[0,"Il faut la pièce d’identité",0],[0,"Et l’avis de passage",0]]],
- [J(1,"12:40"),[[1,"C’est bon je l’ai"],[0,"Super",3],[0,"Il est lourd ?",0,{mod:1}],[1,"Ça va",1,{re:"haha"}],[1,"Je le pose dans l’entrée",0],[1,"",1,{voix:4}],[0,"Merci",9]]],
- [J(0,"09:04"),[[0,"Tu rentres à quelle heure ce soir ?"],[0,"Je fais des lasagnes",0],[1,"Vers 19 h",4],[1,"Je prends du pain",0,{lu:1,re:"oui"}],[0,"Parfait",12]]]]},
+ [J(1,"12:40"),[[1,"C’est bon je l’ai"],[0,"Super",3],[0,"Il est lourd ?",0,{mod:["Il est lour ?"]}],[1,"Ça va",1,{re:"haha",par:0}],[1,"Je le pose dans l’entrée",0],[1,"",1,{voix:4}],[0,"Merci",9]]],
+ [J(0,"09:04"),[[0,"Tu rentres à quelle heure ce soir ?"],[0,"Je fais des lasagnes",0],[1,"Vers 19 h",4],[1,"Je prends du pain",0,{lu:1,re:"😍",par:0,mod:["Je prends du vin","Je prends du pin"]}],[0,"Parfait",12]]]]},
 {id:"raclette",n:"Raclette 🧀",emo:"🧀",membres:["Camille Roux","Hugo Bernard","Inès Garnier"],s:[
- [J(1,"18:40"),[[0,"Qui a l’appareil ?",0,{de:1}],[1,"Moi, il est à la cave",2],[0,"Il marche encore ?",1,{de:1,rep:1}],[1,"Oui, testé dimanche",3,{re:"coeur"}],[0,"Je prends les pommes de terre",5,{de:0}],[0,"Et la salade",0,{de:0}]]],
+ [J(1,"18:40"),[[0,"Qui a l’appareil ?",0,{de:1}],[1,"Moi, il est à la cave",2],[0,"Il marche encore ?",1,{de:1,rep:1}],[1,"Oui, testé dimanche",3,{re:"coeur",par:1}],[0,"Je prends les pommes de terre",5,{de:0}],[0,"Et la salade",0,{de:0}]]],
  [J(0,"08:12"),[[0,"On dit 19 h 30 ?",0,{de:2}],[1,"Parfait",4]]]]},
 {id:"jules",n:"Jules Morel",tel:"06 39 98 33 47",mail:"jules@example.com",s:[
  [J(1,"10:02"),[[0,"Alors, ce permis ?"],[1,"Je l’ai",6,{effet:"claque"}],[0,"NON",0,{effet:"fort"}],[1,"Si si",1,{effet:"doux"}],[0,"Bravo !",0,{effet:"confettis"}],[0,"Tu le mérites",1,{effet:"projecteur"}],[1,"Merci",2,{effet:"coeur"}],[0,"On fête ça samedi ?",0,{effet:"ballons"}]]],
