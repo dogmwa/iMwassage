@@ -4,6 +4,7 @@
 
 - Sign-in with any OpenID Connect provider, such as Pocket ID, Authentik or Authelia
 - The Mac app installs its updates by itself, from your server, after checking their signature
+- Closing the settings no longer leaves their arrows on the screen
 - The server carries the Mac app. `iMwassage.dmg` in the data folder is no longer used and can be deleted
 
 Coming from 0.3 or older, install the Mac app by hand once more.

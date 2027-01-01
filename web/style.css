@@ -2477,7 +2477,7 @@ input[type="checkbox"]:checked::after {
   width: 7px;
   height: 10px;
   color: var(--ink3);
-  visibility: visible;
+  visibility: inherit;
   stroke-width: 2;
 }
 .faute {
