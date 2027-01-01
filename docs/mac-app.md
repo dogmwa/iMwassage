@@ -28,6 +28,16 @@ The first copy can take a while if you have many photos. You can close the windo
 
 Turn on "Open at Login" in the window, so that it starts with the Mac.
 
+## Updates
+
+Update the server, and the app follows within a few hours: the server carries the version that goes with it. The app asks only your server, never another site.
+
+Before it replaces itself, the app checks that the new version is signed with the same certificate as the one running. A server that was broken into cannot push something else. Permissions are kept.
+
+Turn off "Automatic Updates" in the window to choose the moment yourself. If the app cannot replace itself, it offers the download instead. This is the case when you built it without a certificate, or built the server without the Mac app.
+
+Coming from 0.3 or older? Install this version by hand once.
+
 ## Photos that are missing
 
 If you use Messages in iCloud, old photos may not be on your Mac. They are sent once the Mac has downloaded them. Opening the conversation in Messages and scrolling up is usually enough.
@@ -42,6 +52,7 @@ Pair each of them with its own code, from the same account. A message is marked 
 cd /Applications/iMwassage.app/Contents/MacOS
 ./iMwassage pair <address> <code> ["Name: value" …]
 ./iMwassage sync
+./iMwassage update
 ```
 
 ## Build the app
@@ -56,6 +67,8 @@ open build/iMwassage.dmg
 ```
 
 An app built this way is signed for your Mac only, and macOS asks for Full Disk Access again after each build. To avoid it, sign with your own certificate: `SIGN="name of the certificate" ./build.sh`.
+
+A server built after the app, from the same folder, carries it: the app then gets its updates from there.
 
 ## Remove it
 

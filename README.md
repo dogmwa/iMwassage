@@ -26,6 +26,8 @@ A small app on your Mac sends a copy of your messages to your server. The server
 - Search in everything, and export of a conversation as PDF
 - Messages deleted on the Mac stay on the server, marked as deleted
 - Several accounts on one server, and several Macs for each account
+- Sign-in with a password, or with any OpenID Connect provider
+- A Mac app that keeps itself up to date
 - A mail when a Mac has gone silent, if you set a mail server
 
 It is young. It works every day for its author, but expect rough edges.
@@ -80,7 +82,6 @@ If a large part of your messages disappears at once, for example on a new Mac, n
 
 ## Planned
 
-- Sign-in with any OpenID Connect provider
 - Sounds of its own
 
 Ideas and fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -83,6 +83,8 @@ Sans Docker, retélécharge le fichier comme à l'étape 1, puis :
 sudo install -m 755 imwassage /usr/local/bin/ && sudo systemctl restart imwassage
 ```
 
+L'app du Mac se met ensuite à jour toute seule, en quelques heures. Elle prend la nouvelle version sur ton serveur et vérifie sa signature avant de l'installer. Pour choisir toi-même le moment, coupe « Mises à jour automatiques » dans sa fenêtre. Si tu viens de la 0.3 ou d'avant, installe cette version une fois à la main.
+
 **Sauvegarder.** Arrête le serveur pendant la copie.
 
 ```sh
@@ -118,6 +120,8 @@ sudo systemctl start imwassage
 La commande donne une fin d'adresse, comme `/#ticket=ABCD-2345`. Ajoute-la à l'adresse de ta page et choisis un nouveau mot de passe.
 
 **Inviter quelqu'un.** **Réglages**, **Comptes**, **Inviter quelqu'un**. Chaque personne a ses propres messages. Mais celui qui tient le serveur peut lire les fichiers : dis-le à tes invités.
+
+**Se connecter avec Pocket ID, Authentik, Authelia…** Ouvre **Réglages**, **Authentification unique**. Copie l'adresse de retour affichée et crée un client avec elle dans ton service. Entre ensuite l'adresse du service, l'identifiant client et le secret. Un bouton « Continuer avec… » apparaît sur la page de connexion. Il marche pour les comptes qui ont le même e-mail vérifié, et pour les personnes invitées. Les autres restent dehors.
 
 **Exporter en PDF.** Clique sur le nom en haut d'une conversation, puis sur **Exporter en PDF…**.
 

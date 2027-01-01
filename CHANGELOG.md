@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (2027-01-01)
+
+- Sign-in with any OpenID Connect provider, such as Pocket ID, Authentik or Authelia
+- The Mac app installs its updates by itself, from your server, after checking their signature
+- The server carries the Mac app. `iMwassage.dmg` in the data folder is no longer used and can be deleted
+
+Coming from 0.3 or older, install the Mac app by hand once more.
+
 ## 0.3.0 (2027-01-01)
 
 First public release.

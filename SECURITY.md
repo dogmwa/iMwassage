@@ -12,6 +12,7 @@ Fixes go into the latest version only.
 - Each account has its own folder and database. Invitations, pairing codes and password links work once and expire.
 - Wrong passwords and codes are limited.
 - Files received in messages are never run by the page: unknown types are downloads only.
+- The Mac app installs an update only if it is signed with the same certificate as the running version.
 - The Mac app sends only files from the Messages folder, and does not follow redirects.
 
 ## What is not

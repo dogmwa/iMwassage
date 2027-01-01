@@ -16,7 +16,7 @@ sudo install -m 755 imwassage /usr/local/bin/ && sudo systemctl restart imwassag
 
 The data moves to the new version by itself. Make a backup first: there is no way back to an older version.
 
-The Mac app says when a newer version goes with your server. It asks only your server, never another site. The download comes from GitHub, or from your server if you put the disk image in the data folder, as `iMwassage.dmg`.
+The Mac app follows by itself: see [Updates](mac-app.md#updates).
 
 ## Back up
 
@@ -57,6 +57,24 @@ It prints the end of an address, such as `/#ticket=ABCD-2345`, good for one hour
 ## Invite someone
 
 Settings, Accounts, "Invite Someone". Each person has a separate folder and database, and no page shows one person's messages to another. But whoever runs the server can read the files: tell your guests.
+
+## Sign in with another service
+
+Pocket ID, Authentik, Authelia, Keycloak and any other OpenID Connect provider can open the page, next to the password or instead of it.
+
+1. In iMwassage, open Settings, then "Single sign-on". Copy the callback address shown there, such as `https://messages.example.com/sso/callback`.
+2. In your provider, create a client with this callback address. It gives a client ID and a secret.
+3. Back in iMwassage, enter the address of the provider, the client ID and the secret.
+
+A "Continue with …" button appears on the sign-in page. Who can use it:
+
+- someone whose verified e-mail is the one of an account: the two are linked at the first sign-in;
+- someone who opened an invitation: the account is created, without a password;
+- someone signed in with a password who links it in Settings.
+
+Nobody else gets in, even with an account at the provider. "Also allow password" can be turned off once every account is linked.
+
+If the provider is lost, `imwassage reset <name>` still opens the door: see [Forgotten password](#forgotten-password).
 
 ## Mail
 
