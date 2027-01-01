@@ -26,6 +26,9 @@ final class Engine: ObservableObject {
     private var stamp = "", lastFull = Date.distantPast, lastLook = Date.distantPast
     private var unreadable: Set<String> = []
     private var task: Task<Void, Never>?
+    private var lastPeople = Date.distantPast, lastStart = Date.distantPast
+    private var watch: Watch?
+    private var waiting: Task<Void, Never>?
 
     var ready: Bool { saved != nil && canReadMessages }
 
@@ -103,10 +106,33 @@ final class Engine: ObservableObject {
         Store.save(nil)
     }
 
+    /// From now on, a new message starts a pass by itself. Called again once the permission is there.
+    func listen() {
+        guard watch == nil, ready else { return }
+        watch = Watch { [weak self] in MainActor.assumeIsolated { self?.soon() } }
+    }
+
+    /// A moment later, to take several changes together, and never more than once every eight seconds.
+    private func soon() {
+        guard waiting == nil else { return }
+        let pause = max(1, 8 - Date().timeIntervalSince(lastStart))
+        waiting = Task {
+            try? await Task.sleep(for: .seconds(pause))
+            // a long sending is under way: this change goes right after it
+            await task?.value
+            waiting = nil
+            start()
+        }
+    }
+
     func start(everything: Bool = false) {
         look()
         guard ready, task == nil else { return }
-        if everything { stamp = "" }
+        lastStart = Date()
+        if everything {
+            stamp = ""
+            lastPeople = .distantPast
+        }
         task = Task {
             let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sending messages")
             defer {
@@ -168,7 +194,7 @@ final class Engine: ObservableObject {
             stamp = now
             lastFull = Date()
         }
-        if canReadContacts {
+        if canReadContacts, Date().timeIntervalSince(lastPeople) > 240 {
             phase = .contacts
             let people = try await Task.detached { try People.all() }.value
             let encoder = JSONEncoder()
@@ -178,6 +204,7 @@ final class Engine: ObservableObject {
                 try await server.call("POST", "/api/sync/contacts", json: people)
                 remember { $0.contacts = name }
             }
+            lastPeople = Date()
         }
         try await files(server)
         try Task.checkCancellation()

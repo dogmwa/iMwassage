@@ -24,9 +24,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         UNUserNotificationCenter.current().delegate = self
         engine.announce = { [engine] in Self.announce($0, byHand: engine.byHand) }
         engine.watched = { [weak self] in self?.window?.isVisible == true }
-        every(300) { $0.engine.start() }
+        engine.listen()
+        every(300) { $0.engine.listen(); $0.engine.start() }
         // permissions are given in System Settings: notice it without a restart
-        every(2) { if $0.window?.isVisible == true { let was = $0.engine.ready; $0.engine.look(); if !was && $0.engine.ready { $0.engine.start() } } }
+        every(2) { if $0.window?.isVisible == true { let was = $0.engine.ready; $0.engine.look(); if !was && $0.engine.ready { $0.engine.listen(); $0.engine.start() } } }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [engine] _ in
             // the network needs a moment after sleep
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { engine.start() }
