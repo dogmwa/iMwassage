@@ -1,0 +1,116 @@
+# A tag such as v0.3.0 makes the programs, the Mac app, the Docker image and the release page.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/dogmwa/imwassage
+
+jobs:
+  version:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        name: The same version everywhere
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$v\"" server/Cargo.toml
+          grep -q "CFBundleShortVersionString</key><string>$v<" mac/Info.plist
+          grep -q "^## $v " CHANGELOG.md
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          docker buildx create --use
+          docker buildx build --target binary --output type=local,dest=out .
+          cp server/imwassage.service LICENSE out/
+          tar czf imwassage-linux-${{ matrix.arch }}.tar.gz -C out imwassage imwassage.service LICENSE
+      - name: Image for this processor
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --push --provenance=false -t "$IMAGE:${{ needs.version.outputs.version }}-${{ matrix.arch }}" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.description="Your iMessage history, on your own server, in any browser" \
+            --label org.opencontainers.image.licenses=GPL-3.0-or-later \
+            --label org.opencontainers.image.version=${{ needs.version.outputs.version }} .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: imwassage-linux-*.tar.gz
+
+  mac:
+    needs: version
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      # With the same certificate each time, macOS keeps the permissions of the app after an update.
+      - name: Certificate
+        if: env.P12 != ''
+        env:
+          P12: ${{ secrets.MAC_CERTIFICATE }}
+          PASS: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          k=$RUNNER_TEMP/sign.keychain-db
+          echo "$P12" | base64 -d > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p x "$k"
+          security unlock-keychain -p x "$k"
+          security import "$RUNNER_TEMP/sign.p12" -k "$k" -P "$PASS" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k x "$k" > /dev/null
+          rm "$RUNNER_TEMP/sign.p12"
+          echo "KEYCHAIN=$k" >> "$GITHUB_ENV"
+          echo "SIGN=$(security find-identity -p codesigning "$k" | grep -oE '[0-9A-F]{40}' | head -1)" >> "$GITHUB_ENV"
+      - run: mac/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: mac/build/iMwassage.dmg
+
+  publish:
+    needs: [version, linux, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - name: One image for both processors
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$V" -t "$IMAGE:latest" "$IMAGE:$V-x86_64" "$IMAGE:$V-aarch64"
+      - name: Release page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS)
+          awk -v v="$V" '/^## /{on=($2==v);next} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --title "iMwassage $V" --notes-file notes.md

@@ -1,0 +1,53 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: server }
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  page:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npx -y prettier@3 --check web
+      - run: for f in web/*.js; do node --check "$f"; done
+
+  docker:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t ghcr.io/dogmwa/imwassage:latest .
+      - name: It starts, gives a code and answers
+        run: |
+          docker compose up -d --pull never --wait --wait-timeout 60
+          docker compose logs | grep "setup code"
+          curl -sf localhost:8080/api/hello
+
+  mac:
+    if: github.server_url == 'https://github.com'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: mac/build.sh
