@@ -14,6 +14,8 @@ enum Store {
         var contacts: String?
         var last: Date?
         var headers: [Header]?
+        /// The newer version already announced.
+        var told: String?
     }
 
     static let folder: URL = {

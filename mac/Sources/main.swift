@@ -1,9 +1,10 @@
 import AppKit
 import Combine
 import SwiftUI
+import UserNotifications
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let engine = Engine(), form = Form()
     private var window: NSWindow?
     private var item: NSStatusItem?
@@ -20,6 +21,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         changes = engine.$trouble.sink { [weak item] t in
             item?.button?.image = NSImage(systemSymbolName: t == nil ? "arrow.up.message" : "exclamationmark.message", accessibilityDescription: "iMwassage")
         }
+        UNUserNotificationCenter.current().delegate = self
+        engine.announce = Self.announce
         every(300) { $0.engine.start() }
         // permissions are given in System Settings: notice it without a restart
         every(2) { if $0.window?.isVisible == true { let was = $0.engine.ready; $0.engine.look(); if !was && $0.engine.ready { $0.engine.start() } } }
@@ -35,6 +38,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         t.tolerance = seconds / 10
         RunLoop.main.add(t, forMode: .common)
         timers.append(t)
+    }
+
+    /// Said once for each version. Without the permission, the menu and the window still say it.
+    private static func announce(_ version: String) {
+        UNUserNotificationCenter.current().requestAuthorization(options: .alert) { allowed, _ in
+            guard allowed else { return }
+            let c = UNMutableNotificationContent()
+            c.title = say("iMwassage \(version) est disponible", "iMwassage \(version) is available")
+            c.body = say("Cliquez pour télécharger la nouvelle version.", "Click to download the new version.")
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "update", content: c, trigger: nil))
+        }
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async { self.engine.download(); done() }
     }
 
     /// The window is an ordinary one; once closed, only the menu bar icon stays.
@@ -70,6 +87,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             add(menu, say("Envoyer maintenant", "Send Now"), #selector(send)).isEnabled = engine.phase == .idle
             add(menu, say("Ouvrir le site", "Open the Site"), #selector(site))
         }
+        if let v = engine.update { add(menu, say("Télécharger la version \(v)…", "Download Version \(v)…"), #selector(download)) }
         add(menu, say("Ouvrir iMwassage…", "Open iMwassage…"), #selector(show))
         menu.addItem(.separator())
         menu.addItem(withTitle: say("Quitter", "Quit"), action: #selector(NSApplication.terminate), keyEquivalent: "q")
@@ -80,6 +98,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         return i
     }
     @objc private func send() { engine.start(everything: true) }
+    @objc private func download() { engine.download() }
     @objc private func site() { engine.saved.map { _ = NSWorkspace.shared.open($0.url) } }
 
     /// Copy, paste, close and quit need a menu to exist.

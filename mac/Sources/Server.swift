@@ -135,11 +135,13 @@ struct Server: Sendable {
         _ = try await finish { try await Self.session.upload(for: sent, fromFile: file) }
     }
 
-    /// Is iMwassage really there?
-    private func hello() async throws {
-        struct Hello: Decodable { let app: String }
+    /// Is iMwassage really there? Answers with the version of the Mac app that goes with the server.
+    @discardableResult
+    func hello() async throws -> String? {
+        struct Hello: Decodable { let app: String; let mac: String? }
         let answer = try await get("/api/hello", tries: 1)
         guard let h = try? JSONDecoder().decode(Hello.self, from: answer), h.app == "imwassage" else { throw Trouble.gate }
+        return h.mac
     }
 
     /// Is this Mac known there?

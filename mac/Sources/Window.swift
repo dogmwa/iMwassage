@@ -212,6 +212,15 @@ private struct Status: View {
                 .buttonStyle(.link)
             }
             .padding(.vertical, 11)
+            if let v = engine.update {
+                Divider()
+                HStack {
+                    Text(say("Version \(v) disponible", "Version \(v) available"))
+                    Spacer()
+                    Button(say("Télécharger", "Download")) { engine.download() }.buttonStyle(.link)
+                }
+                .padding(.vertical, 11)
+            }
         }
         .padding(.horizontal, 14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
     }

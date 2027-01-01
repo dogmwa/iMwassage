@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 
@@ -9,9 +10,12 @@ final class Engine: ObservableObject {
     @Published var saved = Store.load()
     @Published var phase = Phase.idle
     @Published var trouble: String?
+    /// A newer version of the app, when the server has one.
+    @Published var update: String?
+    var announce: ((String) -> Void)?
     @Published var canReadMessages = Messages.allowed
     @Published var canReadContacts = People.allowed
-    private var stamp = "", lastFull = Date.distantPast
+    private var stamp = "", lastFull = Date.distantPast, lastLook = Date.distantPast
     private var unreadable: Set<String> = []
     private var task: Task<Void, Never>?
 
@@ -44,10 +48,19 @@ final class Engine: ObservableObject {
         start(everything: true)
     }
 
+    nonisolated static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    /// Only digits and dots count as a version.
+    nonisolated static func newer(_ v: String, than mine: String = version) -> Bool {
+        !v.isEmpty && v.count < 20 && v.allSatisfy { $0.isASCII && $0.isNumber || $0 == "." } && v.compare(mine, options: .numeric) == .orderedDescending
+    }
+    func download() { saved.map { _ = NSWorkspace.shared.open($0.url.appendingPathComponent("app")) } }
+
     func disconnect() {
         task?.cancel()
         saved = nil
         trouble = nil
+        update = nil
+        lastLook = .distantPast
         stamp = ""
         Store.save(nil)
     }
@@ -91,6 +104,16 @@ final class Engine: ObservableObject {
         guard let s = saved else { return }
         let server = Server(url: s.url, token: s.token, headers: s.headers ?? [])
 
+        // only our own server is asked, never another site
+        if Date().timeIntervalSince(lastLook) > 6 * 3600 {
+            let theirs = try await server.hello()
+            lastLook = Date()
+            update = theirs.flatMap { Self.newer($0) ? $0 : nil }
+            if let announce, let v = update, v != saved?.told {
+                announce(v)
+                remember { $0.told = v }
+            }
+        }
         let now = Messages.stamp
         if now != stamp || Date().timeIntervalSince(lastFull) > 3600 {
             phase = .messages
