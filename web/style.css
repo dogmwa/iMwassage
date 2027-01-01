@@ -185,3 +185,16 @@ input[type=checkbox]{appearance:none;-webkit-appearance:none;width:36px;height:2
 .vierge :is(#qui,#bord){display:none}
 #sheet footer{gap:10px}.doux{height:28px;border-radius:14px;padding:0 16px;font-weight:500;background:var(--carte2,#78788033)}.tel .doux{height:50px;border-radius:25px;width:100%;font-weight:600}.groupe label input::placeholder{color:var(--ink3)}.groupe .suite{display:flex;align-items:center;gap:16px;color:var(--ink2)}.groupe>button .chev{display:block;width:7px;height:10px;color:var(--ink3);visibility:visible;stroke-width:2}
 .faute{color:#e53539;text-align:center;margin:12px 20px 0;overflow-wrap:anywhere}:root[data-theme=dark] .faute{color:#ff6961}.faute:empty{display:none}.copie{font:13px/18px ui-monospace,Menlo,monospace;overflow-wrap:anywhere;padding:12px;user-select:all;-webkit-user-select:all}
+
+/* papier : l'export en PDF. Mesures du Mac, couleurs claires, aplats au lieu des dégradés */
+button.carte{width:calc(100% - 32px);text-align:start;padding-block:0}
+#outils{position:fixed;inset:0 0 auto;z-index:9;display:flex;justify-content:space-between;padding:12px 16px;background:#fffffff0;box-shadow:0 1px #0000001a}#outils button{height:32px;border-radius:16px;padding:0 16px}#outils button:disabled{opacity:.5}
+html.papier,.papier body{height:auto;overflow:visible;background:#fff}.papier :is(#side,#fiche,#bord,#qui,#retour,#fond,#voile,#menu,#sheet,#effet){display:none!important}
+.papier :is(#app,#chat,#fil){position:static;overflow:visible;background:#fff}
+.papier #rows{display:block;width:640px;margin:0 auto;padding:80px 0 40px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.papier #rows header{margin-bottom:24px;text-align:center;color:var(--ink2)}.papier #rows h1{margin:0 0 6px;font-size:22px;line-height:28px;color:var(--ink)}.papier #rows header p{margin:0}
+.papier .date{text-align:center;break-after:avoid}.papier .date.note{margin-inline:auto}.papier .row{break-inside:avoid}.papier .row.cite{break-after:avoid}
+.papier .moi .b:not(.photo) i{background:var(--moi2)}.papier .sms .moi .b:not(.photo) i{background:var(--sms)}
+.papier .b.photo[data-voir]{cursor:default;pointer-events:none}.papier .mod{pointer-events:none}.papier .mod .chev{display:none!important}
+@page{margin:14mm 10mm}@media print{#outils{display:none}.papier #rows{padding:0}}
+.aide a{color:var(--accent);text-decoration:none}
