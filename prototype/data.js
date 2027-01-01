@@ -2,12 +2,12 @@
 // Chaque message : [qui, texte, minutes après le précédent, options]. 1 = moi, 0 = l'autre.
 const J=(j,h)=>{const d=new Date();d.setDate(d.getDate()-j);const[a,b]=h.split(":");d.setHours(a,b,0,0);return d};
 const C=[
-{id:"camille",n:"Camille Roux",fond:"aurore",epingle:1,tel:"06 39 98 04 12",mail:"camille@example.com",s:[
+{id:"camille",n:"Camille Roux",fond:"aurore",epingle:1,tel:"06 39 98 04 12",mail:"camille@example.com",ne:"1997-05-14",s:[
  [J(2,"18:12"),[[0,"Tu as pu passer à la poste ?"],[1,"Non, c’était fermé",6],[1,"J’y retourne demain",0],[0,"Ok",2],[0,"Il faut la pièce d’identité",0],[0,"Et l’avis de passage",0]]],
  [J(1,"12:40"),[[1,"C’est bon je l’ai"],[0,"Super",3],[0,"Il est gros ?",0],[1,"Ça va",1],[1,"Je le pose dans l’entrée",0],[1,"",1,{voix:4}],[0,"Merci",9]]],
  [J(0,"09:04"),[[0,"Tu rentres à quelle heure ce soir ?"],[0,"Je fais des lasagnes",0],[1,"Vers 19 h",4],[1,"Je prends du pain",0,{lu:1}],[0,"Parfait",12]]]]},
 {id:"papa",n:"Papa",nl:1,tel:"06 39 98 27 50",s:[[J(1,"20:31"),[[0,"Appelle-moi quand tu peux, rien d’urgent"]]]]},
-{id:"hugo",n:"Hugo Bernard",tel:"06 39 98 61 33",s:[[J(2,"16:48"),[[1,"Je te rends ton livre lundi"],[0,"Pas de souci, prends ton temps",2],[0,"Tu en es où ?",0],[1,"Chapitre 12",11],[0,"Attends la fin du 13",1],[0,"Non en fait je dis rien",0,{del:1}],[1,"Trop tard",1],[0,"😂",0]]]]},
+{id:"hugo",n:"Hugo Bernard",tel:"06 39 98 61 33",s:[[J(9,"19:22"),[[1,"",0,{lien:{t:"Librairie du port",d:"librairie.example",c:"#c8642f"}}],[1,"Ils en ont encore deux",0],[1,"Dépêche-toi",1,{lu:1}]]],[J(6,"11:05"),[[0,"La suite sort au printemps",0],[0,"",0,{lien:{t:"Marée haute, tome 2",d:"editions.example",c:"#6f93ab",p:"#5b7c93",img:"eau"}}]]],[J(2,"16:48"),[[1,"Je te rends ton livre lundi"],[0,"Pas de souci, prends ton temps",2],[0,"Tu en es où ?",0],[1,"Chapitre 12",11],[0,"Attends la fin du 13",1],[0,"Non en fait je dis rien",0,{del:1}],[1,"Trop tard",1],[0,"😂",0]]]]},
 {id:"ines",n:"Inès Garnier",nl:1,fond:"couleur",tel:"06 39 98 15 78",s:[[J(9,"21:06"),[[1,"Regarde le ciel de ce soir",0],[1,"",0,{photo:"ciel"}],[0,"Magnifique",3]]],[J(3,"10:12"),[[0,"On se retrouve devant le ciné à 20 h ?"],[1,"Oui, je prends les places",5],[0,"Je te rembourse sur place",1],[1,"Laisse, tu as payé la dernière fois",2,{lu:1}]]]]},
 {id:"num",n:"+33 6 00 00 00 00",num:1,s:[[J(5,"08:55"),[[0,"Bonjour, je passe relever le compteur mardi entre 9 h et 11 h. Merci de laisser l’accès libre."],[1,"Bonjour, c’est noté",40]]]]},
 {id:"colis",n:"Livraison",num:1,sms:1,nl:1,s:[[J(8,"14:02"),[[0,"Votre colis arrive aujourd’hui entre 15 h et 17 h. Répondez 1 pour changer de jour."],[1,"1",3],[0,"C’est noté. Nouvelle livraison demain matin.",0]]]]},
