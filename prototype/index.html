@@ -1,37 +1,26 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
-<title>iMwassage, prototype</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iMwassage</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap">
 <link rel="stylesheet" href="style.css"></head><body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="lens"></defs></svg>
 <main id="app">
   <section id="chat">
-    <canvas id="bg"></canvas>
+    <canvas id="fond"></canvas>
     <div id="fil" tabindex="0"><div id="rows"></div></div>
-    <div class="fade haut"></div><div class="fade bas"></div>
-    <div id="tete">
-      <button class="glass rond" id="retour"></button>
-      <button id="qui"></button>
-      <button class="glass rond" id="infos"></button>
-    </div>
-    <div id="pied">
-      <button class="glass rond" id="plus"></button>
-      <label class="glass capsule"><span class="ic" data-i="loupe"></span><input id="cherche2" autocomplete="off"><output id="nb"></output></label>
-      <button class="glass rond" id="effets"></button>
-    </div>
+    <div id="bord"></div>
+    <button class="verre rond" id="retour"><svg viewBox="0 0 24 24"><path d="M14.500 5l-7 7 7 7"/></svg></button>
+    <button id="qui"></button>
   </section>
-  <aside id="side">
-    <div id="haut"><button class="glass rond" id="reglages"></button><button class="glass rond" id="filtre"></button></div>
-    <div id="rech"><label class="glass capsule"><span class="ic" data-i="loupe"></span><input id="cherche" autocomplete="off"></label></div>
-    <div id="liste"><h1>Messages</h1><div id="pins"></div><div id="convs"></div></div>
-  </aside>
-  <div id="voile"></div><div id="sheet"></div><div id="menu"></div><div id="pop"></div><div id="vue"></div>
-  <canvas id="fx"></canvas>
-  <div id="login"><form class="glass boite"><div class="logo"></div><h2>iMwassage</h2><p data-t="slogan"></p>
-    <input id="u" data-p="ident" autocomplete="off"><input id="p" data-p="mdp" type="password" autocomplete="off">
-    <button class="plein" data-t="entrer"></button><div class="ou" data-t="ou"></div><button type="button" class="sso" id="sso"><span class="ic" data-i="cle"></span><span data-t="sso"></span></button></form></div>
+  <nav id="side">
+    <button class="verre rond" id="filtre"><svg viewBox="0 0 24 24"><path d="M3.500 7.500h17M6.500 12h11M9.500 16.500h5"/></svg></button>
+    <h1>Messages</h1>
+    <label class="verre" id="rech"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.500"/><path d="M15 15l5.500 5.500"/></svg><input id="cherche" type="search" autocomplete="off"></label>
+    <div id="liste"></div>
+  </nav>
+  <div id="voile"></div><div id="menu" role="menu"></div><div id="sheet" role="dialog"></div>
+  <form id="login"><h2>iMwassage</h2><div class="groupe"><input id="u" data-p="ident" autocomplete="off"><input id="p" data-p="mdp" type="password" autocomplete="off"></div><button class="plein" data-t="entrer"></button><button type="button" class="lien" id="sso" data-t="sso"></button></form>
 </main>
-<div id="noir" aria-hidden="true"></div>
-<script src="langues.js"></script><script src="data.js"></script><script src="fx.js"></script><script src="app.js"></script>
+<div id="noir"></div>
+<script src="langues.js"></script><script src="data.js"></script><script src="fond.js"></script><script src="app.js"></script>
 </body></html>
