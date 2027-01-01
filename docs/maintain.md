@@ -20,6 +20,32 @@ The Mac app follows by itself: see [Updates](mac-app.md#updates).
 
 ## Back up
 
+Two ways: from the page, for one account, or by copying the data folder, for everything.
+
+### From the page
+
+Settings, "Encrypted backup". Choose a password of 12 characters or more, and a file such as `iMwassage-2027-01-31.tar.age` is downloaded. Without the password nobody can open it, so keep it somewhere safe. With photos it can weigh several gigabytes: better done at home than through a tunnel.
+
+To put it back, stop the server and name the account that receives it:
+
+```sh
+docker compose stop
+docker compose run --rm -v "$PWD":/in:ro imwassage restore /in/iMwassage-2027-01-31.tar.age <name>
+docker compose start
+```
+
+```sh
+sudo systemctl stop imwassage
+sudo IMWASSAGE_DATA=/var/lib/imwassage imwassage restore iMwassage-2027-01-31.tar.age <name>
+sudo systemctl start imwassage
+```
+
+What the account held before is kept aside, in a folder whose name is printed. On a new server, create the account first. Then pair the Mac again.
+
+The file is an ordinary `tar` in the [age](https://age-encryption.org) format: `age -d backup.tar.age | tar x` opens it without iMwassage. Inside, `archive.db` is an SQLite database.
+
+### The whole server
+
 Everything is in the data folder. Stop the server while you copy it, so that the databases are complete.
 
 ```sh
@@ -89,6 +115,8 @@ Settings, Mail Server. Optional, and any SMTP server works. It sends invitations
 | The app says "Paused" | Its window tells why |
 | "A sign-in page stands in front of the server" | Add headers, see [HTTPS](https.md#behind-another-sign-in) |
 | "Access to your messages is not allowed" | System Settings, Privacy & Security, Full Disk Access: turn iMwassage off and on again |
+| New messages come late | The Mac sleeps, or a proxy holds back `/api/live`: the page then looks every minute |
+| No notifications on an iPhone | They need iMwassage on the Home Screen, see [On your phone](phone.md) |
 | Numbers instead of names | Allow Contacts in the same place, then "Send Now" |
 | `permission denied` in the log, with Docker and a folder | `sudo chown -R 65532:65532 data` |
 

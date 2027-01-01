@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 (2027-01-01)
+
+- New messages appear by themselves, one or two seconds after they reach the Mac
+- iMwassage can sit on the Home Screen of a phone, full screen, with its icon
+- Notifications, encrypted from your server to your device
+- Search by words in any order, without accents or capitals, by person and by date, or only photos and links. A result opens the conversation at that message
+- Go to a date in a conversation
+- Encrypted backup from the page, and `imwassage restore`
+
 ## 0.4.0 (2027-01-01)
 
 - Sign-in with any OpenID Connect provider, such as Pocket ID, Authentik or Authelia

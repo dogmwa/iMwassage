@@ -23,7 +23,10 @@ A small app on your Mac sends a copy of your messages to your server. The server
 - Tapbacks, replies, edit history, groups, links, photos, videos and voice messages
 - Message effects, replayed on demand, and animated backgrounds
 - Names and photos from your address book
-- Search in everything, and export of a conversation as PDF
+- New messages within seconds, and notifications on your devices
+- On the Home Screen of a phone, like an app
+- Search by words, person, date, photos or links, and a jump to any day
+- Export of a conversation as PDF, and encrypted backup of everything
 - Messages deleted on the Mac stay on the server, marked as deleted
 - Several accounts on one server, and several Macs for each account
 - Sign-in with a password, or with any OpenID Connect provider
@@ -54,6 +57,7 @@ The full guides explain each step:
 | [Install without Docker](docs/install-linux.md) | One file and a systemd service, or from the source |
 | [Connect your Mac](docs/mac-app.md) | The app, its permissions, several Macs |
 | [HTTPS and access from outside](docs/https.md) | Caddy, nginx, Traefik, tunnels, another sign-in in front |
+| [On your phone](docs/phone.md) | Home Screen and notifications |
 | [Look after it](docs/maintain.md) | Update, backup, passwords, invitations, problems |
 | [Guide en français](docs/fr.md) | Tout, de l'installation à la sauvegarde |
 
@@ -61,7 +65,7 @@ To look around first, without installing anything, download this repository and 
 
 ## Your privacy
 
-- Nothing is sent anywhere but to your server. No statistics, no outside request, no account with anyone.
+- Nothing is sent anywhere but to your server. No statistics, no outside request, no account with anyone. One exception, if you turn notifications on: they travel through Apple, Google or Mozilla, encrypted so that only your device can read them.
 - Messages are stored **unencrypted** on the server, as they are on the Mac. Protect the disk and the backups.
 - Accounts are separate, but whoever runs the server can read the files.
 - Use [HTTPS](docs/https.md) as soon as the page leaves your home.

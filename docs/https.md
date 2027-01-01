@@ -56,6 +56,6 @@ Pangolin, Cloudflare Tunnel and Tailscale work too, and no port has to be opened
 You can add a second door in front, such as Pangolin, Cloudflare Access, Authelia or Authentik. The Mac app cannot fill in a sign-in page, so choose one of these:
 
 1. **Give the app a key.** Create a token in that service and add its headers in the app, with "Add a Header…". For example `P-Access-Token-Id` and `P-Access-Token` for Pangolin, or `CF-Access-Client-Id` and `CF-Access-Client-Secret` for Cloudflare Access.
-2. **Let these addresses through:** `/api/hello`, `/api/pair` and `/api/sync/*`. They show no message, and have their own key.
+2. **Let these addresses through:** `/api/hello`, `/api/pair` and `/api/sync/*`. They show no message, and have their own key. Add `/icon*` if the icon is missing on the Home Screen of a phone.
 
 Invitation links must reach the page too: guests need an account in both places.

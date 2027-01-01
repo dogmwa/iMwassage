@@ -1,6 +1,6 @@
 # Connect your Mac
 
-The app needs macOS 14 or later, on Apple silicon or Intel. It lives in the menu bar and sends what changed every five minutes. It never writes anything in Messages.
+The app needs macOS 14 or later, on Apple silicon or Intel. It lives in the menu bar and sends new messages within seconds. It never writes anything in Messages.
 
 ![The app once connected](images/mac-app.png)
 

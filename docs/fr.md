@@ -51,7 +51,7 @@ Code perdu avant d'avoir créé le compte ? Redémarre le serveur, il en affiche
 4. Dans l'app, entre l'adresse du serveur et ce code.
 5. Autorise l'**Accès complet au disque** : c'est là que macOS range les messages. Autorise aussi les **Contacts** pour voir les noms.
 
-L'app reste dans la barre des menus et envoie les nouveautés toutes les cinq minutes. Le premier envoi peut être long si tu as beaucoup de photos.
+L'app reste dans la barre des menus et envoie les nouveaux messages en quelques secondes. Le premier envoi peut être long si tu as beaucoup de photos.
 
 Des photos manquent ? Elles sont sûrement encore dans iCloud. Elles partent dès que le Mac les a téléchargées.
 
@@ -85,7 +85,29 @@ sudo install -m 755 imwassage /usr/local/bin/ && sudo systemctl restart imwassag
 
 L'app du Mac se met ensuite à jour toute seule, en quelques heures. Elle prend la nouvelle version sur ton serveur et vérifie sa signature avant de l'installer. Pour choisir toi-même le moment, coupe « Mises à jour automatiques » dans sa fenêtre. Si tu viens de la 0.3 ou d'avant, installe cette version une fois à la main.
 
-**Sauvegarder.** Arrête le serveur pendant la copie.
+**Sur ton téléphone.** Ouvre la page dans Safari, touche Partager, puis « Sur l'écran d'accueil ». iMwassage a maintenant son icône et s'ouvre en plein écran. Connecte-toi une fois. Les notifications s'activent ensuite dans **Réglages**, **Cet appareil**. Il faut du HTTPS. Si cet iPhone reçoit déjà tes messages, tu les verras deux fois : c'est surtout utile sur un PC ou un Android.
+
+**Chercher.** Touche le champ de recherche : des filtres apparaissent (photos, liens, personne, dates). Les accents et les majuscules ne comptent pas. Un résultat ouvre la conversation au bon endroit. Pour aller à un jour précis, clique sur le nom en haut de la conversation, puis **Aller à une date…**.
+
+**Sauvegarder depuis la page.** **Réglages**, **Sauvegarde chiffrée…**, choisis un mot de passe de 12 caractères ou plus. Sans lui, personne ne peut ouvrir le fichier, pas même toi. Pour le remettre, arrête le serveur :
+
+```sh
+docker compose stop
+docker compose run --rm -v "$PWD":/in:ro imwassage restore /in/<fichier> <identifiant>
+docker compose start
+```
+
+Sans Docker :
+
+```sh
+sudo systemctl stop imwassage
+sudo IMWASSAGE_DATA=/var/lib/imwassage imwassage restore <fichier> <identifiant>
+sudo systemctl start imwassage
+```
+
+Ce que le compte contenait avant est mis de côté, rien n'est effacé.
+
+**Sauvegarder tout le serveur.** Arrête le serveur pendant la copie.
 
 ```sh
 docker compose stop
