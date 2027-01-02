@@ -253,7 +253,12 @@ const Serveur = {
           {
             me: x.last.me,
             d: new Date(x.last.date),
-            ...this.partie(x.last.kind == "file" ? { k: "file", file: x.last.file } : { k: "text", t: x.last.text }, c),
+            ...this.partie(
+              x.last.kind == "file"
+                ? { k: "file", file: x.last.file }
+                : { k: ["poll", "touch", "place"].includes(x.last.kind) ? x.last.kind : "text", t: x.last.text },
+              c,
+            ),
           },
         ];
       C.push(c);
@@ -328,6 +333,13 @@ const Serveur = {
       };
     }
     if (p.k == "app") return { t: "", lien: { t: p.t || T.apps[p.name] || p.name || T.appli, d: (p.t && p.name) || p.sub || T.appli, c: "#535353" } };
+    if (p.k == "poll")
+      return {
+        t: "",
+        sondage: (p.options || []).map((o) => ({ t: o.t, moi: o.me, votes: o.votes.map((w) => ({ n: w.name, num: w.unknown, img: this.visage(w) })) })),
+      };
+    if (p.k == "touch") return { t: "", touche: p };
+    if (p.k == "place") return { t: "", lieu: { ...p, texte: p.t || T.position } };
     if (p.k == "unsent") return { note: T.annule };
     if (p.k == "note") return T.notes[p.what] && { note: T.notes[p.what](qui, p.t || "") };
     return { t: p.t || "", mod: p.before };
@@ -348,7 +360,7 @@ const Serveur = {
           const r = x.reply,
             av = S.at(-1);
           if (av?.id == r.id && !m.tete && !x.me) m.rep = 1;
-          else m.cite = { me: +r.me, t: r.text || (r.file ? resume(this.fichier(r.file)) : "") };
+          else m.cite = { me: +r.me, t: r.kind == "poll" ? T.sondage : r.kind == "touch" ? T.touche : r.text || (r.file ? resume(this.fichier(r.file)) : "") };
         }
         if (x.effect && i == P.length - 1) m.effet = this.effets[x.effect];
         if (x.read) m.vu = new Date(x.read);

@@ -36,7 +36,9 @@ const COCHE = '<svg viewBox="0 0 24 24"><path d="M4.500 12.500l5 5.500L19.500 6"
     '<svg viewBox="0 0 40 40"><circle cx="20" cy="15.500" r="7.200"/><path d="M6.500 33c1.500-6.500 7-9 13.500-9s12 2.500 13.500 9a20 20 0 0 1-27 0z"/></svg>';
 const CHEVRON = '<svg class="chev" viewBox="0 0 7 10"><path d="M1.500 1l4 4-4 4"/></svg>',
   LECTURE =
-    '<svg viewBox="0 0 24 24"><path d="M7.500 5.200v13.600c0 .8.800 1.200 1.500.8l10.500-6.800c.6-.4.6-1.200 0-1.600L9 4.400c-.7-.4-1.500 0-1.500.8z"/></svg>';
+    '<svg viewBox="0 0 24 24"><path d="M7.500 5.200v13.600c0 .8.800 1.200 1.500.8l10.500-6.800c.6-.4.6-1.200 0-1.600L9 4.400c-.7-.4-1.500 0-1.500.8z"/></svg>',
+  PAUSE =
+    '<svg class="pause" viewBox="0 0 24 24"><rect x="5.500" y="4.500" width="4.600" height="15" rx="1"/><rect x="13.900" y="4.500" width="4.600" height="15" rx="1"/></svg>';
 const av = (c) =>
   c.img
     ? `<span class="av img" style="background-image:url('${c.img}')"></span>`
@@ -80,7 +82,11 @@ const quand = (d, fil) => {
 
 // --- list
 // what the list shows under the name when the message has no text
-const resume = (m) => m.t || m.note || m.attend || (m.video ? T.video : m.photo ? T.photo : m.voix ? T.vocal : m.lien ? m.lien.t : ""),
+const resume = (m) =>
+    m.t ||
+    m.note ||
+    m.attend ||
+    (m.sondage ? T.sondage : m.touche ? T.touche : m.lieu ? m.lieu.texte : m.video ? T.video : m.photo ? T.photo : m.voix ? T.vocal : m.lien ? m.lien.t : ""),
   vif = Serveur.vif;
 const visibles = (c) => (G.garder ? c.m : c.m.filter((m) => !m.del));
 // one line of the list; x is the message it sums up
@@ -174,8 +180,12 @@ function versions(b) {
 rows.onclick = (e) => {
   const v = e.target.closest("[data-mod]");
   if (v) return versions(v);
+  const d = e.target.closest(".b.touche");
+  if (d) return Touche.joue(d.querySelector("canvas"), visibles(cur)[d.dataset.i].touche);
   const g = e.target.closest("[data-voir]");
   if (g) return voir(visibles(cur)[g.dataset.voir]);
+  const t = e.target.closest(".allure");
+  if (t) return allures(t);
   const s = e.target.closest(".lecture");
   if (s) return ecoute(s);
   const b = e.target.closest("[data-rejoue]");
@@ -201,24 +211,31 @@ function dessine(c) {
   rows.innerHTML = L.map((m, i) => {
     const a = L[i - 1],
       z = L[i + 1],
-      suite = a && !m.tete && !a.note && !m.cite && a.me == m.me,
-      fin = !z || z.tete || z.note || z.cite || z.me != m.me || z.de != m.de || !!m.re || !!m.mod || rejoue(m),
+      suite = a && !m.tete && !a.note && !a.sondage && !m.cite && a.me == m.me,
+      fin = !z || z.tete || z.note || z.sondage || z.cite || z.me != m.me || z.de != m.de || !!m.re || !!m.mod || rejoue(m),
       neuf = !suite || a.de != m.de || !!a.re,
       groupe = cur.membres && !m.me,
       nomme = groupe && (!suite || a.de != m.de);
     const haut = m.tete ? `<div class="date">${tete(m.d)}</div>` : "";
     if (m.note) return haut + `<div class="date note">${m.note}</div>`;
+    if (m.sondage)
+      return (
+        haut +
+        `<div class="row neuf fin sondage ${m.me ? "moi" : ""} ${groupe ? "grp nomme" : ""}" data-i="${i}">${groupe ? `<div class="nom">${ech(cur.membres[m.de].split(" ")[0])}</div>` : ""}${m.me && T.sondageMoi ? `<div class="envoye">${SONDAGE}${T.sondageMoi}</div>` : ""}${sondage(m)}${m.del ? `<div class="sous"><b>${T.supprime}</b></div>` : ""}${m.lu ? `<div class="sous">${recu(m)}</div>` : ""}</div>`
+      );
     return (
       haut +
       (m.cite
         ? `<div class="row cite ${m.cite.me ? "moi" : ""} ${groupe ? "grp" : ""}"><div class="b"><i></i><svg aria-hidden="true"><path/></svg><span>${ech(m.cite.t)}</span></div></div>`
         : "") +
-      `<div class="row ${m.me ? "moi" : ""} ${neuf ? "neuf" : ""} ${fin ? "fin" : ""} ${groupe ? "grp" : ""} ${nomme ? "nomme" : ""}">${nomme ? `<div class="nom">${ech(cur.membres[m.de].split(" ")[0])}</div>` : ""}<div class="b ${emo(m.t) ? "emo" : ""} ${m.voix ? "voix" : ""} ${m.photo ? "photo" : ""} ${m.colle ? "colle" : ""} ${m.attend ? "attend" : ""} ${m.effet == "encre" ? "encre" : ""} ${m.lien ? (m.lien.img ? "lien grand" : "lien") : ""}" ${m.effet ? `data-t="${ech(m.t)}"` : ""} data-i="${i}"${m.r ? ` style="--r:${m.r}"` : ""}${m.photo && vif ? ` data-voir="${i}"` : ""}>${emo(m.t) ? "" : `<i${m.lien ? ` style="background:${m.lien.c}"` : m.photo ? ` style="background-image:url('${vue(m.photo, 480, 640)}')"` : ""}></i><svg aria-hidden="true"><path/></svg>`}${m.video ? `<span class="jouer">${LECTURE}</span>` : ""}${m.voix ? voix(m) : m.attend ? ech(m.attend) : m.lien ? lien(m.lien) : m.effet == "encre" ? `<span class="cache">${ech(m.t)}</span>` : liens(m.t)}${m.re ? reaction(m.re, m.par == null) : ""}${m.rep || (m.cite && !m.me && !m.cite.me) ? `<svg class="fil" viewBox="0 0 30 46"><path d="M1.250 44.700V19.250a18 18 0 0 1 18-18H28.500"/></svg>` : ""}${groupe && fin ? av({ n: cur.membres[m.de], img: cur.visages?.[m.de] }) : ""}</div>${rejoue(m) ? `<button class="sous rejoue" data-rejoue="${m.effet}">${TOUR}<b>${T.rejouer}</b></button>` : ""}${m.mod ? `<button class="sous mod" data-mod="${i}">${m.lu && fin ? `<span>${recu(m)}</span> • ` : ""}<b>${T.modifie}</b>${CHEVRON}</button>` : ""}${m.del ? `<div class="sous"><b>${T.supprime}</b></div>` : ""}${m.lu && fin && !m.mod ? `<div class="sous">${recu(m)}</div>` : ""}</div>`
+      `<div class="row ${m.me ? "moi" : ""} ${neuf ? "neuf" : ""} ${fin ? "fin" : ""} ${groupe ? "grp" : ""} ${nomme ? "nomme" : ""}">${nomme ? `<div class="nom">${ech(cur.membres[m.de].split(" ")[0])}</div>` : ""}<div class="b ${emo(m.t) ? "emo" : ""} ${m.voix ? "voix" : ""} ${m.touche ? "touche" : ""} ${m.lieu ? (m.lieu.asked || m.lieu.lat == null ? "lieu demande" : "lieu") : ""} ${m.photo ? "photo" : ""} ${m.colle ? "colle" : ""} ${m.attend ? "attend" : ""} ${m.effet == "encre" ? "encre" : ""} ${m.lien ? (m.lien.img ? "lien grand" : "lien") : ""}" ${m.effet ? `data-t="${ech(m.t)}"` : ""} data-i="${i}"${m.r ? ` style="--r:${m.r}"` : ""}${m.photo && vif ? ` data-voir="${i}"` : ""}>${emo(m.t) ? "" : `<i${m.lien ? ` style="background:${m.lien.c}"` : m.photo ? ` style="background-image:url('${vue(m.photo, 480, 640)}')"` : ""}>${m.touche ? "<canvas></canvas>" : ""}</i><svg aria-hidden="true"><path/></svg>`}${m.video ? `<span class="jouer">${LECTURE}</span>` : ""}${m.voix ? voix(m) : m.touche ? "" : m.lieu ? lieu(m) : m.attend ? ech(m.attend) : m.lien ? lien(m.lien) : m.effet == "encre" ? `<span class="cache">${ech(m.t)}</span>` : liens(m.t)}${m.re ? reaction(m.re, m.par == null) : ""}${m.rep || (m.cite && !m.me && !m.cite.me) ? `<svg class="fil" viewBox="0 0 30 46"><path d="M1.250 44.700V19.250a18 18 0 0 1 18-18H28.500"/></svg>` : ""}${groupe && fin ? av({ n: cur.membres[m.de], img: cur.visages?.[m.de] }) : ""}</div>${rejoue(m) ? `<button class="sous rejoue" data-rejoue="${m.effet}">${TOUR}<b>${T.rejouer}</b></button>` : ""}${m.mod ? `<button class="sous mod" data-mod="${i}">${m.lu && fin ? `<span>${recu(m)}</span> • ` : ""}<b>${T.modifie}</b>${CHEVRON}</button>` : ""}${m.del ? `<div class="sous"><b>${T.supprime}</b></div>` : ""}${m.lu && fin && !m.mod ? `<div class="sous">${recu(m)}</div>` : ""}</div>`
     );
   }).join("");
   formes();
   $$("#rows .b.encre").forEach(Effets.encre);
+  touches();
 }
+const touches = () => $$("#rows .b.touche").forEach((b) => Touche.dessine(b.querySelector("canvas"), visibles(cur)[b.dataset.i].touche));
 // brings a message to the middle of the screen and lights it for a moment
 function montreMessage(i) {
   const b = $(`#rows [data-i="${i}"]`);
@@ -241,7 +258,8 @@ function voir(m) {
   };
   app.append(z);
 }
-let son;
+let son,
+  vitesse = 1;
 function ecoute(b) {
   const v = b.closest(".b"),
     m = visibles(cur)[v.dataset.i];
@@ -254,21 +272,46 @@ function ecoute(b) {
   if (memo?.b == b) return;
   const a = (son = new Audio(m.son)),
     U = [...v.querySelectorAll(".onde u")],
+    temps = v.querySelector(".duree time"),
     fini = () => {
       v.classList.remove("parle");
-      U.forEach((u) => (u.style.opacity = ""));
+      b.innerHTML = LECTURE;
+      temps.textContent = duree(m.voix);
+      U.forEach((u) => u.classList.remove("loin"));
+    },
+    avance = () => {
+      if (son != a || !v.isConnected) return;
+      const p = a.currentTime / (a.duration || m.voix);
+      U.forEach((u, i) => u.classList.toggle("loin", i / U.length >= p));
+      // on macOS the time counts up while it plays
+      if (!tel) temps.textContent = duree(a.currentTime | 0);
+      requestAnimationFrame(avance);
     };
   a.b = b;
+  a.playbackRate = tel ? 1 : vitesse;
   v.classList.add("parle");
-  a.ontimeupdate = () => {
-    const p = a.currentTime / (a.duration || m.voix);
-    U.forEach((u, i) => (u.style.opacity = i / U.length < p ? 1 : 0.45));
-  };
+  b.innerHTML = PAUSE;
+  avance();
   a.onpause = a.onended = () => {
     fini();
     if (son == a) son = null;
   };
   a.play().catch(fini);
+}
+// macOS: the speed shows while a voice message plays, and opens a menu
+const allure = (x) => x.toLocaleString(T.loc) + "×";
+function allures(b) {
+  const r = b.getBoundingClientRect(),
+    choix = (x) => ({
+      t: allure(x),
+      vu: vitesse == x,
+      f() {
+        vitesse = x;
+        if (son) son.playbackRate = x;
+        $$("#rows .allure").forEach((y) => (y.textContent = allure(x)));
+      },
+    });
+  menu(r.left - 24.5, r.top + 15, Object.assign([1, 1.25, 1.5, 2].map(choix), { etroit: true }));
 }
 // Tapbacks: a badge on the free upper side of the bubble. Drawn from scratch; emoji stay those of the device
 const POUCE =
@@ -291,8 +334,49 @@ const lien = (l) =>
   `${l.u ? `<a class="ou" href="${ech(l.u)}" target="_blank" rel="noopener noreferrer" aria-label="${ech(l.t)}"></a>` : ""}${l.img ? `<span class="vue" style="background-image:url('${vue(l.img, 700, 466)}')"></span>` : ""}<span class="pied"${l.p ? ` style="background:${l.p}"` : ""}><strong>${ech(l.t)}</strong><small>${ech(l.d)}</small></span>${l.img ? "" : l.ico ? `<span class="icone" style="background:url('${l.ico}') center/cover"></span>` : `<span class="icone">${ech([...l.t][0] || "")}</span>`}`;
 // Voice message: 35 bars, heights measured on a screenshot
 const BARRES = [4, 4, 4, 4, 6, 9, 8, 7, 16, 18, 20, 20, 21, 20, 19, 16, 17, 17, 18, 19, 19, 18, 16, 16, 14, 13, 10, 13, 17, 17, 15, 13, 9, 5, 4];
-const voix = (m) =>
-  `<span class="lecture">${LECTURE}</span><span class="onde">${(m.barres || BARRES).map((h) => `<u style="--h:${h}"></u>`).join("")}</span><span class="duree">${String((m.voix / 60) | 0).padStart(2, "0")}:${String(m.voix % 60).padStart(2, "0")}</span>`;
+const duree = (s) => `${String((s / 60) | 0).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+// macOS draws 55 of them, up to 33 pt high
+const elargit = (B) =>
+  Array.from({ length: 55 }, (_, i) => {
+    const x = (i * (B.length - 1)) / 54,
+      k = x | 0;
+    return 4 + Math.round(((B[k] + ((B[k + 1] ?? B[k]) - B[k]) * (x - k) - 4) * 29) / 17);
+  });
+const voix = (m) => {
+  const B = m.barres?.length ? m.barres : BARRES;
+  return `<span class="lecture">${LECTURE}</span><span class="onde">${(tel ? B : elargit(B)).map((h) => `<u style="--h:${h}"></u>`).join("")}</span><span class="duree"><button class="allure">${allure(vitesse)}</button><time>${duree(m.voix)}</time></span>`;
+};
+// Poll: one pill per choice, longer with more votes, orange when it is mine. Measured on macOS and iPhone.
+const SONDAGE = '<svg viewBox="0 0 16 16"><path d="M5 5.200h6M5 8h3.500M5 10.800h5"/></svg>';
+function sondage(m) {
+  const plus = Math.max(1, ...m.sondage.map((o) => o.votes.length + o.moi));
+  return m.sondage
+    .map(
+      (o) =>
+        `<div class="choix ${o.moi ? "vote" : ""}" style="--p:${(o.votes.length + o.moi) / plus}"><b>${ech(o.t)}</b><span class="votants">${o.votes.slice(-3).map(av).join("")}${o.moi ? av({ n: T.vous, num: 1 }) : "<u></u>"}</span></div>`,
+    )
+    .join("");
+}
+// a long choice gets smaller, then goes to the next line: its pill never grows for it
+function ajuste() {
+  $$("#rows .choix b").forEach((b) => {
+    b.style.cssText = "white-space:nowrap;flex:none";
+    const w = b.offsetWidth,
+      t = parseFloat(getComputedStyle(b).fontSize);
+    b.style.cssText = w > 94 ? `font-size:${Math.max(0.6, 94 / w) * t}px` : "";
+  });
+}
+// Location: asked for, or shared. The map stays grey, as Apple's before it loads: a real one would tell its maker where people are.
+const VOITURE =
+  '<svg viewBox="0 0 22 18"><path d="M5.200 1.500h11.600c1 0 1.800.6 2.100 1.500l1.300 4c.8.6 1.300 1.500 1.300 2.500v6.300c0 .7-.5 1.200-1.200 1.200h-1c-.7 0-1.200-.5-1.200-1.200V15H3.900v.8c0 .7-.5 1.200-1.200 1.200h-1C1 17 .5 16.500.5 15.800V9.500C.5 8.500 1 7.600 1.800 7l1.300-4c.3-.9 1.100-1.500 2.100-1.500zM5 6.500h12L16 3.500H6zM4.700 12a1.300 1.300 0 1 0 0-2.600 1.300 1.300 0 0 0 0 2.600zM17.300 12a1.300 1.300 0 1 0 0-2.600 1.300 1.300 0 0 0 0 2.600zM8.500 9.900h5v1.700h-5z"/></svg>';
+function lieu({ lieu: l, me, de }) {
+  const prenom = cur.membres ? "" : ech(cur.n.split(" ")[0]);
+  if (l.asked) return `<span class="halo"><u></u></span><span class="dit">${me && prenom && T.demande ? T.demande(prenom) : ech(l.texte)}</span>`;
+  if (l.lat == null) return `<span class="halo"><u></u></span><span class="dit">${ech(l.texte)}</span>`;
+  const ou = `https://maps.apple.com/?ll=${l.lat},${l.lon}&q=${l.lat},${l.lon}`,
+    qui = cur.membres ? { n: cur.membres[de], img: cur.visages?.[de] } : cur;
+  return `<a class="ou" href="${ou}" target="_blank" rel="noopener noreferrer" aria-label="${ech(l.texte)}"></a>${me ? '<u class="point"></u>' : `<span class="epingle">${av(qui)}</span><span class="route">${VOITURE}${T.itineraire}</span>`}`;
+}
 // Outline of a bubble: round corners and a tail below, measured on macOS. k = scale.
 function contour(w, h, moi, fin, k) {
   const r = Math.min(15.6 * k, h / 2),
@@ -310,6 +394,7 @@ function contour(w, h, moi, fin, k) {
   );
 }
 function formes() {
+  ajuste();
   $$("#rows .b:not(.emo)").forEach((b) => {
     const cle = b.offsetWidth + "/" + b.offsetHeight + tel;
     if (b.cle == cle) return;
@@ -354,6 +439,7 @@ function menu(x, y, L, ancre) {
   M.innerHTML = L.map((m, i) =>
     m ? `<button role="menuitem" data-n="${i}" class="${m.vu ? "vu" : ""}">${L.some((m) => m && "vu" in m) ? COCHE : m.i || ""}${ech(m.t)}</button>` : "<hr>",
   ).join("");
+  M.classList.toggle("etroit", !!L.etroit);
   const w = M.offsetWidth,
     h = M.offsetHeight;
   M.style.left = Math.max(8, Math.min(innerWidth - w - 8, ancre ? x - w : x)) + "px";
@@ -749,6 +835,8 @@ function taille() {
   if (avant != tel) {
     sortFiche();
     liste();
+    // voice messages and polls are not drawn the same way
+    if (cur && rows.firstChild) dessine(cur);
   }
   formes();
   degrade();

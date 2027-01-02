@@ -169,6 +169,8 @@ pub fn words(news: &[News], lang: &str) -> Vec<Value> {
                 ("", "photo") => "Photo",
                 ("", "video") => ["Video", "Vidéo"][usize::from(fr)],
                 ("", "audio") => ["Voice message", "Message vocal"][usize::from(fr)],
+                ("", "poll") => ["Sent a poll", "Sondage"][usize::from(fr)],
+                ("", "touch") => ["Digital Touch Message", "Digital Touch"][usize::from(fr)],
                 ("", "file") => ["File", "Fichier"][usize::from(fr)],
                 ("", _) => "Message",
                 (t, _) => t,

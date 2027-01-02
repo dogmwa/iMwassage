@@ -489,15 +489,15 @@ svg {
 .b.voix {
   display: flex;
   align-items: center;
-  --k: 0.733;
-  padding: 0 calc(16.7px * var(--k));
-  width: calc(268.7px * var(--k));
-  height: calc(64.3px * var(--k));
-  max-width: none;
+  --k: 1;
+  padding: 0 11.5px 0 13.7px;
+  width: 323px;
+  height: 49.7px;
+  max-width: min(100%, 323px);
 }
 .b .lecture {
-  width: calc(31px * var(--k));
-  height: calc(31px * var(--k));
+  width: 21.7px;
+  height: 21.7px;
   border-radius: 50%;
   background: #fff;
   color: #1f62f0;
@@ -522,8 +522,10 @@ svg {
 .onde {
   display: flex;
   align-items: center;
-  gap: calc(2px * var(--k));
-  margin: 0 auto 0 calc(13px * var(--k));
+  flex: 1;
+  justify-content: space-between;
+  min-width: 0;
+  margin: 0 12.5px 0 12.3px;
   height: 100%;
 }
 .onde u {
@@ -532,10 +534,173 @@ svg {
   border-radius: 2px;
   background: currentColor;
 }
+.onde u.loin {
+  opacity: 0.45;
+}
+.moi .onde u.loin {
+  background: #00a0ff;
+  opacity: 1;
+}
+.sms .moi .onde u.loin {
+  background: #ffffff73;
+}
 .duree {
-  opacity: 0.6;
-  font-size: calc(15px * var(--k));
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  font-size: 13px;
+  line-height: 15px;
   font-variant-numeric: tabular-nums;
+}
+.duree time {
+  opacity: 0.6;
+}
+.allure {
+  display: none;
+  height: 19px;
+  padding: 0 6.5px;
+  border-radius: 9.5px;
+  background: #8e8e9352;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 19px;
+}
+.moi .allure {
+  background: #00a0ff;
+}
+.sms .moi .allure {
+  background: #ffffff40;
+}
+#app:not(.tel) .parle .allure {
+  display: block;
+}
+#app:not(.tel) .parle .duree {
+  font-size: 11px;
+  line-height: 12px;
+}
+.b .lecture svg.pause {
+  margin-left: 0;
+}
+
+/* polls: measured on macOS (1x) and iPhone */
+.row.sondage {
+  --court: 175px;
+  --long: 349px;
+  --haut: 44px;
+  --rond: 18px;
+  --creux: 22px;
+  --pas: 11.7px;
+  row-gap: 4px;
+  margin-top: 7.5px;
+}
+.tel .row.sondage {
+  --long: 255px;
+  --haut: 48px;
+  --rond: 22px;
+  --pas: 14.3px;
+}
+.envoye {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  color: var(--ink2);
+  margin-bottom: 4px;
+}
+.tel .envoye {
+  font-size: 13px;
+  line-height: 16px;
+  margin-bottom: 8px;
+}
+.nuit .envoye {
+  color: #fff;
+}
+.envoye svg {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ffac3e;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.tel .envoye svg {
+  width: 15px;
+  height: 15px;
+}
+.choix {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: calc(var(--court) + (var(--long) - var(--court)) * var(--p));
+  max-width: 100%;
+  min-height: var(--haut);
+  border-radius: calc(var(--haut) / 2);
+  padding: 4px 13px 4px 20px;
+  background: var(--recu);
+  color: var(--ink);
+}
+.nuit .choix {
+  background: #85858a4d;
+  color: #fff;
+}
+.choix.vote,
+.nuit .choix.vote {
+  background: #f17b00;
+  color: #fff;
+}
+.tel .choix.vote {
+  background: #f28a0c;
+}
+.choix b {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  font-size: 13px;
+  font-weight: 700;
+}
+.tel .choix b {
+  font-size: 18px;
+}
+.votants {
+  display: flex;
+  align-items: center;
+  margin-left: 6px;
+}
+.votants .av {
+  --t: var(--rond);
+  flex: none;
+}
+.votants u {
+  box-sizing: border-box;
+  width: var(--creux);
+  height: var(--creux);
+  border-radius: 50%;
+  border: 1.7px solid #ffffff73;
+}
+#app:not(.nuit) .choix u {
+  border-color: var(--ink3);
+}
+.votants > * + * {
+  margin-left: calc(var(--pas) - var(--rond));
+}
+/* each face is cut by the circle after it */
+.votants .av:not(:last-child) {
+  --c: calc(var(--pas) + var(--rond) / 2);
+  --r: calc(var(--rond) / 2 + 1.6px);
+  mask: radial-gradient(circle at var(--c) 50%, #0000 var(--r), #000 calc(var(--r) + 0.5px));
+}
+#app:not(.tel) .votants .av:nth-last-child(2):has(+ u) {
+  --c: 21.5px;
+  --r: 11px;
+}
+#app:not(.tel) .votants .av + u {
+  margin-left: -7.5px;
 }
 .b.photo {
   padding: 0;
@@ -1148,6 +1313,9 @@ svg {
   transition:
     opacity 0.15s,
     visibility 0.15s;
+}
+#menu.etroit {
+  min-width: 79px;
 }
 #menu.on {
   visibility: visible;
@@ -1857,8 +2025,22 @@ input[type="checkbox"]:checked::after {
   margin-top: 0;
 }
 .tel .b.voix {
-  --k: 1;
   padding: 0 16.7px;
+  width: 268.7px;
+  height: 64.3px;
+  max-width: none;
+}
+.tel .b .lecture {
+  width: 31px;
+  height: 31px;
+}
+.tel .onde {
+  flex: none;
+  gap: 2px;
+  margin: 0 auto 0 13px;
+}
+.tel .duree {
+  font-size: 15px;
 }
 .tel .b.photo {
   padding: 0;
@@ -2329,9 +2511,6 @@ input[type="checkbox"]:checked::after {
 .b:not(.voix):not(.lien):not(.photo) {
   white-space: pre-wrap;
 }
-.parle .lecture {
-  opacity: 0.7;
-}
 .vif .lecture {
   cursor: pointer;
 }
@@ -2771,4 +2950,128 @@ mark {
 }
 .tel .gens .av {
   --t: 36px;
+}
+
+/* Digital Touch and locations: measured on iPhone, 1.365 times smaller on macOS like the rest */
+.b.touche {
+  padding: 0;
+  width: calc(147.7px * var(--k2));
+  height: calc(179.2px * var(--k2));
+  cursor: pointer;
+}
+.row .b.touche i {
+  background: #000 !important;
+}
+.b.touche canvas {
+  display: block;
+  width: 100%;
+  height: calc(100% - 8px);
+}
+.b.lieu {
+  padding: 0;
+  width: calc(183.9px * var(--k2));
+  height: calc(163px * var(--k2));
+}
+.row .b.lieu i {
+  --m: calc(29.5px * var(--k2));
+  background:
+    linear-gradient(#303133 1px, #0000 1px) 0 calc(50% + 6px) / 100% var(--m),
+    linear-gradient(90deg, #303133 1px, #0000 1px) calc(50% + 6px) 0 / var(--m) 100%,
+    #262729 !important;
+}
+.b.lieu.demande {
+  width: calc(126.7px * var(--k2));
+  height: auto;
+  min-height: calc(117px * var(--k2));
+  padding: calc(11.9px * var(--k2)) calc(8px * var(--k2)) calc(18px * var(--k2));
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: calc(9px * var(--k2));
+  color: #0a95ff;
+  text-align: center;
+}
+.row .b.lieu.demande i {
+  background: #00142bd9 !important;
+}
+.row .b.touche > svg:not(.fil),
+.nuit .row .b.lieu > svg:not(.fil) {
+  display: block;
+  stroke: #ffffff4d;
+  stroke-width: 1;
+}
+.halo {
+  width: calc(33px * var(--k2));
+  height: calc(33px * var(--k2));
+  border-radius: 50%;
+  background: #0a95ff4d;
+  display: grid;
+  place-items: center;
+}
+.halo u {
+  width: calc(9.6px * var(--k2));
+  height: calc(9.6px * var(--k2));
+  border-radius: 50%;
+  border: calc(2.6px * var(--k2)) solid #fff;
+  background: #0a95ff;
+}
+.dit {
+  font-size: calc(13.2px * var(--k2));
+  line-height: calc(15.6px * var(--k2));
+  font-weight: 500;
+}
+.dit b {
+  display: block;
+  font-weight: 700;
+}
+.point {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: calc(16px * var(--k2));
+  height: calc(16px * var(--k2));
+  border-radius: 50%;
+  border: calc(3px * var(--k2)) solid #a3a3a5;
+  background: #53adff;
+  box-shadow: 0 2px 8px #0006;
+}
+.epingle {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translate(-50%, -50%);
+  border: calc(3px * var(--k2)) solid #fff;
+  border-radius: 50%;
+}
+.epingle .av {
+  --t: calc(23.4px * var(--k2));
+}
+.route {
+  position: absolute;
+  left: calc(10.5px * var(--k2));
+  right: calc(10.5px * var(--k2));
+  bottom: calc(13px * var(--k2));
+  height: calc(36px * var(--k2));
+  border-radius: calc(18px * var(--k2));
+  background: #2f99ff;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(8px * var(--k2));
+  font-size: calc(12.5px * var(--k2));
+  font-weight: 600;
+}
+.row .b .route svg {
+  display: block;
+  position: static;
+  z-index: 0;
+  width: calc(16px * var(--k2));
+  height: calc(13px * var(--k2));
+  fill: #fff;
+  fill-rule: evenodd;
+  stroke: none;
 }

@@ -1434,7 +1434,7 @@ macro_rules! web {
     ($($name:literal: $mime:literal),*) => { &[$(($name, $mime, include_bytes!(concat!("../../web/", $name)))),*] };
 }
 const WEB: &[(&str, &str, &[u8])] = web!("style.css": "text/css", "langues.js": "text/javascript", "fond.js": "text/javascript", "effets.js": "text/javascript",
-    "serveur.js": "text/javascript", "recherche.js": "text/javascript", "papier.js": "text/javascript", "app.js": "text/javascript", "sw.js": "text/javascript",
+    "serveur.js": "text/javascript", "recherche.js": "text/javascript", "papier.js": "text/javascript", "touche.js": "text/javascript", "app.js": "text/javascript", "sw.js": "text/javascript",
     "manifest.webmanifest": "application/manifest+json", "icon.svg": "image/svg+xml", "icon-180.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png",
     "inter.woff2": "font/woff2");
 

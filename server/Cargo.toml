@@ -1,6 +1,6 @@
 [package]
 name = "imwassage"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Self-hosted, read-only viewer for your own iMessage history"
@@ -11,6 +11,7 @@ age = { version = "0.11", default-features = false }
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
+flate2 = "1"
 futures-util = "0.3"
 imessage-database = "5.0.1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }

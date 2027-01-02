@@ -247,6 +247,11 @@ fn message(db: &Connection, book: &Book, group: bool, r: &Row) -> Result<Json> {
         if let Some(ids) = part["files"].as_array() {
             part["files"] = ids.iter().filter_map(Json::as_str).map(|g| file(db, g)).collect::<Result<_>>()?;
         }
+        for option in part["options"].as_array_mut().into_iter().flatten() {
+            for w in option["votes"].as_array_mut().into_iter().flatten() {
+                *w = book.who(w.as_str().unwrap_or(""));
+            }
+        }
         if let Some(w) = part["who"].as_str() {
             part["who"] = book.who(w);
         }
@@ -454,7 +459,7 @@ pub struct News {
     pub title: String,
     pub who: Option<String>,
     pub text: String,
-    /// When there is no text: `photo`, `video`, `audio`, `file` or `other`.
+    /// What it is when there is no text to show: `photo`, `video`, `audio`, `file`, `poll`, `touch` or `other`.
     pub kind: &'static str,
 }
 pub fn news(db: &Connection, book: &Book, guids: &[String]) -> Result<Vec<News>> {
@@ -487,12 +492,15 @@ pub fn news(db: &Connection, book: &Book, guids: &[String]) -> Result<Vec<News>>
         let data: Json = serde_json::from_str(&data)?;
         let file = data["parts"].as_array().into_iter().flatten().find_map(|p| p["id"].as_str());
         let mime = file.map(|f| file_mime(db, f)).transpose()?;
+        let poll = data["parts"][0]["k"] == "poll";
         out.push(News {
             thread: *id,
             title,
             who: who.filter(|_| t.is_group),
-            text: text.trim().chars().take(300).collect(),
+            text: if poll { String::new() } else { text.trim().chars().take(300).collect() },
             kind: match mime.as_deref() {
+                _ if poll => "poll",
+                _ if data["parts"][0]["k"] == "touch" => "touch",
                 Some(m) if m.starts_with("image/") => "photo",
                 Some(m) if m.starts_with("video/") => "video",
                 Some(m) if m.starts_with("audio/") => "audio",

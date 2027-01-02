@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (2027-01-02)
+
+- Polls: the choices, who voted for what, votes taken back and choices added later
+- Digital Touch: drawings and taps, which play again when pressed
+- Locations asked for or shared. The map stays grey, so that no map service learns where anyone is: a press opens Apple Maps
+- Voice messages at the size of macOS, with a pause button, the time that goes by and four speeds
+
 ## 0.5.0 (2027-01-01)
 
 - New messages appear by themselves, one or two seconds after they reach the Mac

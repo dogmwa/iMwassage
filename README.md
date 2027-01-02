@@ -20,7 +20,7 @@ A small app on your Mac sends a copy of your messages to your server. The server
 ## What it does
 
 - Mac layout on wide screens, iPhone layout on narrow ones, light and dark, English and French
-- Tapbacks, replies, edit history, groups, links, photos, videos and voice messages
+- Tapbacks, replies, edit history, groups, links, photos, videos, voice messages, polls, drawings and locations
 - Message effects, replayed on demand, and animated backgrounds
 - Names and photos from your address book
 - New messages within seconds, and notifications on your devices

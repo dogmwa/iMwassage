@@ -4,8 +4,10 @@ use anyhow::{Result, bail};
 use imessage_database::{
     message_types::{
         app::AppMessage,
+        digital_touch::DigitalTouchMessage,
         edited::EditStatus,
         expressives::{BubbleEffect, Expressive, ScreenEffect},
+        polls::Poll,
         url::URLMessage,
         variants::{BalloonProvider, CustomBalloon, Tapback, TapbackAction, URLOverride, Variant},
     },
@@ -100,18 +102,165 @@ fn link(payload: &Value, text: &str, files: &[String]) -> Json {
     json!({"k": "link", "url": url, "title": title, "site": site, "files": files})
 }
 
+/// A message that changes a poll: a vote, a vote taken back, or a new list of choices.
+struct Answer {
+    guid: String,
+    vote: bool,
+    /// Nobody: it is mine.
+    who: Option<String>,
+    date: i64,
+    payload: Value,
+}
+type Answers = HashMap<String, Vec<Answer>>;
+
+/// Everything that answers a poll, by the message it points to.
+fn answers(db: &Connection, handles: &HashMap<i32, String>) -> Result<Answers> {
+    let mut out = Answers::new();
+    let mut stmt = db.prepare(
+        "SELECT associated_message_guid, guid, associated_message_type, is_from_me, handle_id, date, payload_data FROM message
+         WHERE balloon_bundle_id LIKE '%com.apple.messages.Polls' AND payload_data IS NOT NULL AND associated_message_guid<>guid ORDER BY date, ROWID",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let Ok(payload) = Value::from_reader(std::io::Cursor::new(r.get::<_, Vec<u8>>(6)?)) else {
+            continue;
+        };
+        let who = if r.get(3)? {
+            None
+        } else {
+            let Some(h) = handles.get(&r.get(4)?) else { continue };
+            Some(h.clone())
+        };
+        out.entry(r.get(0)?).or_default().push(Answer {
+            guid: r.get(1)?,
+            // 4001 is a vote taken back: like 4000, it holds what is left
+            vote: matches!(r.get(2)?, 4000 | 4001),
+            who,
+            date: r.get(5)?,
+            payload,
+        });
+    }
+    Ok(out)
+}
+
+/// The choices of a poll, each with who voted for it.
+fn poll(payload: &Value, guid: &str, answers: &Answers) -> Option<Json> {
+    let mut poll = Poll::from_payload(payload).ok()?;
+    // once a choice is added, votes point to that change and no longer to the poll
+    let (mut all, mut to_read, mut read) = (Vec::new(), vec![guid], HashSet::new());
+    while let Some(g) = to_read.pop() {
+        if read.insert(g) {
+            for a in answers.get(g).into_iter().flatten() {
+                all.push(a);
+                to_read.push(&a.guid);
+            }
+        }
+    }
+    all.sort_by_key(|a| a.date);
+    // the last change holds every choice
+    if let Some(p) = all.iter().rev().filter(|a| !a.vote).find_map(|a| Poll::from_payload(&a.payload).ok()) {
+        poll = p;
+    }
+    // each vote says everything its author chose: the latest one wins
+    let mut ballots: Vec<(&Option<String>, HashSet<String>)> = Vec::new();
+    for a in all.iter().filter(|a| a.vote) {
+        poll.options.values_mut().for_each(|o| o.votes.clear());
+        if poll.count_votes(&a.payload).is_err() {
+            continue;
+        }
+        let chosen = poll.options.iter().filter(|(_, o)| !o.votes.is_empty()).map(|(id, _)| id.clone()).collect();
+        ballots.retain(|b| *b.0 != a.who);
+        ballots.push((&a.who, chosen));
+    }
+    let options = poll.order.iter().filter_map(|id| {
+        let voted = || ballots.iter().filter(|b| b.1.contains(id));
+        Some(json!({
+            "t": poll.options.get(id)?.text,
+            "me": voted().any(|b| b.0.is_none()),
+            "votes": voted().filter_map(|b| b.0.as_ref()).collect::<Vec<_>>(),
+        }))
+    });
+    Some(json!({"k": "poll", "options": options.collect::<Vec<_>>()}))
+}
+
+/// A drawing or taps, in thousandths of the canvas from its top left corner. The other kinds are only named.
+fn touch(payload: &[u8]) -> Option<Json> {
+    let place = |x: u16, y: u16| [u32::from(x) * 1000 / 65535, 1000 - u32::from(y) * 1000 / 65535];
+    match DigitalTouchMessage::from_payload(payload).ok()? {
+        DigitalTouchMessage::Sketch(s) => {
+            let strokes = s.strokes.iter().filter_map(|points| {
+                let c = points.first()?.extra;
+                Some(json!({"c": [c.r, c.g, c.b], "p": points.iter().map(|p| place(p.x, p.y)).collect::<Vec<_>>()}))
+            });
+            Some(json!({"k": "touch", "strokes": strokes.collect::<Vec<_>>()}))
+        }
+        DigitalTouchMessage::Tap(t) => {
+            let taps = t
+                .taps
+                .iter()
+                .map(|p| json!({"c": [p.extra.color.r, p.extra.color.g, p.extra.color.b], "at": place(p.x, p.y), "wait": p.extra.delay_ms}));
+            Some(json!({"k": "touch", "taps": taps.collect::<Vec<_>>()}))
+        }
+        _ => None,
+    }
+}
+
+/// A position that was asked for or shared. The message holds where it was at that moment, never a picture of the map.
+fn place(app: &AppMessage) -> Option<Json> {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use std::io::Read;
+    let query = app.parse_query_string();
+    // the sign at the end is cut by some versions
+    let url = app.url?;
+    let packed = query
+        .get("FindMyMessagePayloadZippedDataKey")
+        .copied()
+        .or_else(|| url.split("FindMyMessagePayloadZippedDataKey=").nth(1)?.split('&').next())?;
+    let packed = packed
+        .replace("%2B", "+")
+        .replace("%2F", "/")
+        .replace("%3D", "=")
+        .replace('-', "+")
+        .replace('_', "/");
+    let packed = packed.trim_end_matches('=');
+    let packed = BASE64_STANDARD.decode(format!("{packed}{}", "=".repeat((4 - packed.len() % 4) % 4))).ok()?;
+    let read = |from: &mut dyn Read| {
+        let mut out = String::new();
+        from.take(100_000).read_to_string(&mut out).ok()?;
+        serde_json::from_str::<Json>(&out).ok()
+    };
+    let data = read(&mut flate2::read::DeflateDecoder::new(&packed[..])).or_else(|| read(&mut flate2::read::ZlibDecoder::new(&packed[..])))?;
+    let at = &data["initialLocation"];
+    let (lat, lon) = (at["latitude"].as_f64(), at["longitude"].as_f64());
+    let asked = data["kind"]["request"].is_object();
+    if !asked && !data["kind"]["share"].is_object() {
+        return None;
+    }
+    Some(json!({"k": "place", "asked": asked, "lat": lat, "lon": lon, "t": app.ldtext}))
+}
+
 /// Cuts a message into bubbles, the way Messages shows it.
-fn parts(db: &Connection, m: &Message, files: &[String]) -> Vec<Json> {
+fn parts(db: &Connection, m: &Message, files: &[String], answers: &Answers) -> Vec<Json> {
     let text = m.text.as_deref().unwrap_or("");
     if let Variant::App(balloon) = m.variant() {
+        if balloon == CustomBalloon::Polls
+            && let Some(p) = m.payload_data(db).and_then(|p| poll(&p, &m.guid, answers))
+        {
+            return vec![p];
+        }
         let payload = m.payload_data(db).and_then(|p| parse_ns_keyed_archiver(&p).ok());
+        let find_my = balloon == CustomBalloon::FindMy;
         match (balloon, payload) {
             (CustomBalloon::URL, Some(p)) => return vec![link(&p, text, files)],
             (CustomBalloon::URL, None) if !text.is_empty() => return vec![json!({"k": "text", "t": text})],
             (CustomBalloon::Handwriting, _) => return vec![json!({"k": "app", "name": "handwriting"})],
+            (CustomBalloon::DigitalTouch, _) if let Some(t) = m.raw_payload_data(db).and_then(|p| touch(&p)) => return vec![t],
             (CustomBalloon::DigitalTouch, _) => return vec![json!({"k": "app", "name": "digital-touch"})],
             (_, Some(p)) => {
                 let app = AppMessage::from_map(&p).ok();
+                if let Some(p) = app.as_ref().filter(|_| find_my).and_then(place) {
+                    return vec![p];
+                }
                 let first = |a: &AppMessage| a.ldtext.or(a.caption).or(a.title).or(a.subcaption).map(String::from);
                 return vec![json!({
                     "k": "app",
@@ -189,6 +338,10 @@ fn note(m: &Message, handles: &HashMap<i32, String>) -> Option<Json> {
 fn readable(parts: &[Json]) -> String {
     let words = parts.iter().filter_map(|p| match p["k"].as_str()? {
         "link" => Some(format!("{} {}", p["title"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or(""))),
+        "poll" => {
+            let choices = p["options"].as_array()?.iter().filter_map(|o| o["t"].as_str());
+            Some(choices.collect::<Vec<_>>().join("\n"))
+        }
         _ => p["t"].as_str().map(String::from),
     });
     words.collect::<Vec<_>>().join("\n")
@@ -280,6 +433,8 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
     let none = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut reactions: Vec<(String, usize, bool, String, Option<String>)> = Vec::new();
+    // an old Mac knows nothing of polls
+    let answers = answers(&src, &handles).unwrap_or_default();
     let everything = QueryContext::default();
     let mut stmt = Message::stream_rows(&src, &caps, &everything).map_err(|e| anyhow::anyhow!("{e}"))?;
     for m in Message::rows(&mut stmt, []).map_err(|e| anyhow::anyhow!("{e}"))? {
@@ -309,7 +464,7 @@ pub fn run(snapshot: &Path, archive: &mut Connection, device: &str, now: i64) ->
         let parts = match note(&m, &handles) {
             Some(n) => vec![n],
             None if m.item_type != 0 => continue,
-            None => parts(&src, &m, of_message.get(&m.rowid).unwrap_or(&none)),
+            None => parts(&src, &m, of_message.get(&m.rowid).unwrap_or(&none), &answers),
         };
         report.messages += 1;
         let guid = m.guid.clone();
@@ -417,7 +572,7 @@ mod tests {
     fn whole_import() {
         let (path, mut db) = (invented("whole"), store::open(Path::new(":memory:")).unwrap());
         let r = run(&path, &mut db, "mac", 1).unwrap();
-        assert_eq!((r.messages, r.added, r.deleted), (11, 11, 0));
+        assert_eq!((r.messages, r.added, r.deleted), (15, 15, 0));
         assert_eq!(run(&path, &mut db, "mac", 2).unwrap().added, 0);
 
         // one person, two addresses: a single conversation
@@ -480,6 +635,33 @@ mod tests {
         assert_eq!((around(2)["messages"].as_array().unwrap().len(), &around(2)["later"]), (4, &json!(true)));
         let news = view::news(&db, &book, &["M-8".into()]).unwrap();
         assert_eq!(news.len(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn polls() {
+        let (path, mut db) = (invented("polls"), store::open(Path::new(":memory:")).unwrap());
+        run(&path, &mut db, "mac", 1).unwrap();
+        let book = Book::load(&db).unwrap();
+        let thread = *book.threads.iter().find(|(_, t)| t.is_group).unwrap().0;
+        let page = view::messages(&db, &book, thread, &Page::default()).unwrap().unwrap();
+        let polls: Vec<&Json> = page["messages"].as_array().unwrap().iter().filter(|m| m["parts"][0]["k"] == "poll").collect();
+        assert_eq!(polls.len(), 1);
+        // a choice was added later, one person changed their mind, another took their vote back, and one vote points to the change
+        let o = polls[0]["parts"][0]["options"].as_array().unwrap();
+        let seen: Vec<_> = o
+            .iter()
+            .map(|o| (o["t"].as_str().unwrap(), o["me"] == true, o["votes"].as_array().unwrap().len()))
+            .collect();
+        assert_eq!(seen, [("Vendredi", true, 0), ("Samedi", true, 1), ("Dimanche", false, 0)]);
+        assert!(o[1]["votes"][0]["name"].is_string());
+        // a drawing, and a position asked for then shared
+        let parts: Vec<&Json> = page["messages"].as_array().unwrap().iter().map(|m| &m["parts"][0]).collect();
+        let drawing = parts.iter().find(|p| p["k"] == "touch").unwrap();
+        assert_eq!(drawing["strokes"][0], json!({"c": [255, 45, 85], "p": [[0, 1000], [500, 500], [1000, 0]]}));
+        let places: Vec<_> = parts.iter().filter(|p| p["k"] == "place").collect();
+        assert_eq!((places.len(), &places[0]["asked"], &places[1]["asked"]), (2, &json!(true), &json!(false)));
+        assert_eq!((&places[1]["lat"], &places[1]["lon"]), (&json!(48.8584), &json!(2.2945)));
         std::fs::remove_file(path).unwrap();
     }
 

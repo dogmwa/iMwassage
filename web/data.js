@@ -38,6 +38,18 @@ const C = [
           [1, "Je le pose dans l’entrée", 0],
           [1, "", 1, { voix: 4 }],
           [0, "Merci", 9],
+          [
+            1,
+            "",
+            3,
+            {
+              sondage: [
+                { t: "Lasagnes", moi: true, votes: [{ n: "Camille Roux" }] },
+                { t: "Pizza", moi: false, votes: [] },
+                { t: "Une soupe de potiron", moi: false, votes: [{ n: "Camille Roux" }] },
+              ],
+            },
+          ],
         ],
       ],
       [
@@ -314,6 +326,8 @@ const ANGLAIS = {
   "Attends la fin du 13": "Wait for the end of 13",
   "Non en fait je dis rien": "Actually, I’ll say nothing",
   "Trop tard": "Too late",
+  Lasagnes: "Lasagne",
+  "Une soupe de potiron": "Pumpkin soup",
   "Regarde le ciel de ce soir": "Look at the sky tonight",
   Magnifique: "Beautiful",
   "On se retrouve devant le ciné à 20 h ?": "Meet outside the cinema at 8?",
